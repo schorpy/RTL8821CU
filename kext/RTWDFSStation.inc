@@ -27,20 +27,9 @@ int RTWUSBController::prepareDFSPower(unsigned channel) {
         const int candidate=candidateDFSPower((uint8_t)channel,&limit,&reduction);if(candidate)return candidate;
     }
     int error=0;
-    if(family_==RTW_WIFI_RTL8814AU){
-        int32_t dbm=RTW_8814AU_POWER_LIMIT_DISABLED;
-        if(limit!=INT32_MAX){dbm=limit/100;if(limit<0&&limit%100)--dbm;if(dbm< -32||dbm>31)return ERANGE;}
-        error=rtw_8814au_phy_set_power_limit_dbm(&acCore_,(int8_t)dbm);
-        if(!error)error=rtw_8814au_phy_set_power_constraint(&acCore_,0);
-    }else if(is8812Family()){
-        error=rtw_r12au_phy_set_power_limit_mbm(auPHY_,limit);
-        if(!error)error=rtw_r12au_phy_set_power_reduction(auPHY_,0);
-    }else if(is88Family()){
+    {
         error=rtw88_phy_radio_set_power_limit_mbm(&r88PHY_,limit);
         if(!error)error=rtw88_phy_radio_set_power_reduction(&r88PHY_,0);
-    }else if(family_==RTW_WIFI_RTL8192DU){
-        error=set8192DUPowerLimitMBM(limit);
-        if(!error)error=set8192DUPowerReduction(0);
     }
     if(!error){dfsAppliedReduction_=(uint8_t)reduction;dfsAppliedLimitMBM_=limit;}
     return error;
@@ -85,10 +74,10 @@ bool RTWUSBController::dfsFrameAllowed(mbuf_t packet,ieee80211_node*node) const 
 int RTWUSBController::pauseDFSStationTX() {
     /* Linux REG_TXPAUSE covers every TX queue. Use each family's typed bus,
      * never cast between chip contexts or stop merely host Ethernet output. */
-    if(family_==RTW_WIFI_RTL8814AU)return rtw_8814au_write(&acCore_,0x522,1,0xff);
-    if(is8812Family())return rtw_r12au_write(&auCore_,0x522,1,0xff);
-    if(is88Family())return r88Write(this,0x522,1,0xff);
-    if(family_==RTW_WIFI_RTL8192DU)return rtw_92du_phy_pause(&duCore_)==RTW_92DU_OK?0:EIO;
+    
+    
+    return r88Write(this,0x522,1,0xff);
+    
     return writeRegister(0x522,1,0xff);
 }
 void RTWUSBController::observeDFSFrame(const uint8_t*frame,size_t length,unsigned physicalChannel) {

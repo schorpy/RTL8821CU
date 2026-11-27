@@ -12,14 +12,14 @@ static uint16_t rtw88RateMask(const ieee80211_rateset&r,bool basic){
  if(r.rs_nrates>sizeof(r.rs_rates))return 0;for(unsigned i=0;i<r.rs_nrates;i++){if(basic&&!(r.rs_rates[i]&IEEE80211_RATE_BASIC))continue;for(unsigned j=0;j<12;j++)if((r.rs_rates[i]&IEEE80211_RATE_VAL)==values[j])result|=(uint16_t)(1U<<j);}return result;
 }
 #include "RTW88CoexBackend.inc"
-bool RTWUSBController::is88Family() const{return family_==RTW_WIFI_RTL8821CU||family_==RTW_WIFI_RTL8822BU||family_==RTW_WIFI_RTL8822CU;}
+bool RTWUSBController::is88Family() const{return true;}
 void RTWUSBController::refresh88Modes(){
  auto&ic=core_.sc_ic;ic.ic_modecaps&=~(1U<<IEEE80211_MODE_11AX);ic.ic_flags&=~(uint32_t)IEEE80211_F_HEON;
  bool ht=ic.ic_curmode==IEEE80211_MODE_AUTO||ic.ic_curmode==IEEE80211_MODE_11N||ic.ic_curmode==IEEE80211_MODE_11AC;
  bool vht=ht&&supports88Band(true)&&!(ic.ic_userflags&IEEE80211_F_NOVHT)&&(ic.ic_curmode==IEEE80211_MODE_AUTO||ic.ic_curmode==IEEE80211_MODE_11AC);
  ic.ic_flags=(ic.ic_flags&~(uint32_t)(IEEE80211_F_HTON|IEEE80211_F_VHTON))|(ht?IEEE80211_F_HTON:0U)|(vht?IEEE80211_F_VHTON:0U);
 }
-bool RTWUSBController::supports88Band(bool five) const{return is88Family()&&(rtw_usb_wifi_profile_allowed_bands(profile_)&(five?2U:1U))&&r88BoardKnown_&&r88Core_.board.features_valid&&r88Core_.board.rf_paths>=1&&r88Core_.board.rf_paths<=(family_==RTW_WIFI_RTL8821CU?1:2)&&(five||r88Core_.board.rf_paths!=0);}
+bool RTWUSBController::supports88Band(bool five) const{return (rtw_usb_wifi_profile_allowed_bands(profile_)&(five?2U:1U))&&r88BoardKnown_&&r88Core_.board.features_valid&&r88Core_.board.rf_paths>=1&&r88Core_.board.rf_paths<=(family_==RTW_WIFI_RTL8821CU?1:2)&&(five||r88Core_.board.rf_paths!=0);}
 bool RTWUSBController::permits88Channel(uint8_t ch) const{
  /* Verified board/RFE and profile band gates precede this station geometry.
   * All5GHz discovery remains passive; DFS is initially HT20-only. */
@@ -52,7 +52,7 @@ int RTWUSBController::r88Bulk(void*p,uint8_t queue,const uint8_t*bytes,size_t le
  if(result!=kIOReturnSuccess||actual!=wire){s->fault(result==kIOReturnSuccess?kIOReturnUnderrun:result);return EIO;}return 0;
 }
 int RTWUSBController::bootstrap88(bool compareMAC){
- if(!is88Family()||!r88Storage_||!rxPipe_||endpoints_.num_bulk_in!=1||endpoints_.num_bulk_out<2||endpoints_.num_bulk_out>4||ioError(this))return ENXIO;
+ if(!r88Storage_||!rxPipe_||endpoints_.num_bulk_in!=1||endpoints_.num_bulk_out<2||endpoints_.num_bulk_out>4||ioError(this))return ENXIO;
  for(unsigned i=0;i<endpoints_.num_bulk_out;i++)if(!txPipes_[i]||!txMPS_[i]||txMPS_[i]!=txMPS_[0])return EINVAL;
  const rtw88_fw_bus bus{this,r88Read,r88Write,r88Bulk,delayUS,nullptr,nullptr};int e=0;
  if(r88ResolvedIdentity_){
@@ -68,8 +68,8 @@ int RTWUSBController::bootstrap88(bool compareMAC){
   * firmware download/CPU boot. A later read of19 cannot create that report. */
  e=recheck88Identity();if(e)return e;
  e=r88Write(this,0x1a0,1,0xfd);if(e)return e;
- const uint8_t*image=family_==RTW_WIFI_RTL8821CU?RTW8821CUFirmware:family_==RTW_WIFI_RTL8822BU?RTW8822BUFirmware:RTW8822CUFirmware;
- size_t bytes=family_==RTW_WIFI_RTL8821CU?sizeof(RTW8821CUFirmware):family_==RTW_WIFI_RTL8822BU?sizeof(RTW8822BUFirmware):sizeof(RTW8822CUFirmware);
+ const uint8_t*image=RTW8821CUFirmware;
+ size_t bytes=sizeof(RTW8821CUFirmware);
  auto*scratch=static_cast<uint8_t*>(r88Storage_)+RTW88_PHY_RADIO_SCRATCH_BYTES;
  e=rtw88_fw_download(&r88Core_.firmware,image,bytes,scratch,RTW88_FW_SCRATCH_BYTES);if(e)return e;
  e=rtw88_boot_read_board(&r88Core_,scratch+RTW88_FW_SCRATCH_BYTES,RTW88_EFUSE_SCRATCH_BYTES);if(e)return e;
@@ -79,7 +79,7 @@ int RTWUSBController::bootstrap88(bool compareMAC){
  if(!compareMAC){memcpy(r88MACAddress_,r88Core_.board.mac,6);r88BoardKnown_=true;}remember88Authority(true);return publish88Identity();
 }
 int RTWUSBController::attach88(){
- if(!is88Family()||r88Storage_)return EINVAL;r88Storage_=IOMalloc(R88StorageBytes);if(!r88Storage_)return ENOMEM;bzero(r88Storage_,R88StorageBytes);
+ if(r88Storage_)return EINVAL;r88Storage_=IOMalloc(R88StorageBytes);if(!r88Storage_)return ENOMEM;bzero(r88Storage_,R88StorageBytes);
  int e=bootstrap88(false);if(e){if(r88Core_.firmware.identified&&!ioError(this))(void)rtw88_boot_stop(&r88Core_);release88Storage();return e;}
  if(r88Core_.board.btcoex){e=rtw88_coex_board_supported(&r88Core_);if(e){(void)rtw88_boot_stop(&r88Core_);release88Storage();return e;}}
  /* OTP requires actual powered/running firmware. Read it before interface
@@ -112,7 +112,7 @@ int RTWUSBController::attach88(){
 int RTWUSBController::start88(){
     const int lifecycle=beginFamilyStart();if(lifecycle)return lifecycle;
 
- auto&ic=core_.sc_ic;auto&ifp=ic.ic_if;if(!is88Family()||!r88BoardKnown_||!r88Storage_||!ic.ic_bss||ic.ic_opmode!=IEEE80211_M_STA||ioError(this))return ENXIO;
+ auto&ic=core_.sc_ic;auto&ifp=ic.ic_if;if(!r88BoardKnown_||!r88Storage_||!ic.ic_bss||ic.ic_opmode!=IEEE80211_M_STA||ioError(this))return ENXIO;
  if(r88Core_.firmware.powered||r88Core_.firmware.firmware_running)return EBUSY;
  refresh88Modes();radioReady_=r88Media_=r88RateReady_=r88RSSIValid_=false;r88Rates_={};r88Operating_={};r88Channel_=r88RSSI_=0;core_.core_error=0;
  int e=allocateTransfers();if(e)goto fail;e=bootstrap88(true);if(e)goto fail;
@@ -122,7 +122,7 @@ int RTWUSBController::start88(){
  e=rtw88_phy_radio_initialize(&r88PHY_,r88Storage_,RTW88_PHY_RADIO_SCRATCH_BYTES,RTW88_PHY_REGD_WORLD);if(e)goto fail;
  e=rtw88_phy_radio_set_h2c_sequence(&r88PHY_,&r88PacketSequence_);if(e)goto fail;
  r88RX_={family_,r88Core_.board.active_rf_paths,r88Core_.board.rfe_option,0,0,0};
- if(family_==RTW_WIFI_RTL8822CU){uint32_t a=0,b=0,c=0;e=r88Read(this,0x1a98,4,&a);if(!e)e=r88Read(this,0x1aa8,4,&b);if(!e)e=r88Read(this,0x1a70,4,&c);if(e)goto fail;r88RX_.cck_gain_low=(uint8_t)(((a>>6)&3U)*16U+((c>>24)&15U));r88RX_.cck_gain_high=(uint8_t)(((a>>14)&3U)*16U+((b>>16)&15U));if(r88RX_.cck_gain_low>r88RX_.cck_gain_high){e=EIO;goto fail;}}
+ 
  e=rtw88_station_initialize(&r88Station_,&r88MAC_,r88RadioState,this,station88MAC());if(e)goto fail;
  ic.ic_bss->ni_chan=ic.ic_ibss_chan;e=set88Channel((uint8_t)ieee80211_chan2ieee(&ic,ic.ic_ibss_chan),false);if(e)goto fail;
  familyRecovery_.diag.stage=rtw::StationRecovery::RX;e=busInitialize(this);if(e)goto fail;familyRecovery_.diag.stage=rtw::StationRecovery::Start;e=send88Startup();if(e)goto fail;e=coex88Start();if(e)goto fail;
@@ -165,13 +165,13 @@ bool RTWUSBController::cleanup88Authorized(bool operating){
  * 22) off, LED2 value bit 19: 0 = on, 1 = off. Best effort: a failed write
  * only leaves the LED as it was. */
 void RTWUSBController::ledWrite88(bool on){
- if(family_!=RTW_WIFI_RTL8821CU)return;uint32_t v=0;if(r88Read(this,0x4c,4,&v))return;
+ uint32_t v=0;if(r88Read(this,0x4c,4,&v))return;
  v&=~((7U<<16)|(1U<<22));if(on)v&=~(1U<<19);else v|=1U<<19;if(!r88Write(this,0x4c,4,v))ledOn_=on;
 }
 /* on: steady on, and the 100 ms timer blinks it while data frames move.
  * off: timer stopped, LED off. */
 void RTWUSBController::led88(bool on){
- if(family_!=RTW_WIFI_RTL8821CU)return;ledActive_=on;ledSeen_=ledTraffic_;
+ ledActive_=on;ledSeen_=ledTraffic_;
  if(!on&&ledTimer_)ledTimer_->cancelTimeout();
  ledWrite88(on);if(on&&ledTimer_)ledTimer_->setTimeoutMS(100);
 }
@@ -253,7 +253,7 @@ int RTWUSBController::set88Operating(const rtw88_station_operating&op,bool calib
  int e=rtw88_station_operating_validate(&op);if(e)return e;
  if(!permits88Channel(op.primary)||!r88PHY_.tables_loaded)return ENOTSUP;
  if(op.width_mhz>20)for(int secondary=op.center-(op.width_mhz==80?6:2);secondary<=op.center+(op.width_mhz==80?6:2);secondary+=4)if(!permits88Channel((uint8_t)secondary))return ENOTSUP;
- e=r88Write(this,0x522,1,255);if(!e)e=rtw88_phy_radio_tune(&r88PHY_,op.primary,op.center,op.width_mhz,op.primary_index);if(!e&&calibrate){if(r88Coex_)e=rtw88_coex_rfk(r88Coex_,1);if(!e)e=rtw88_phy_radio_calibrate(&r88PHY_);if(r88Coex_){int end=rtw88_coex_rfk(r88Coex_,0);if(!e)e=end;}if(!e&&family_==RTW_WIFI_RTL8822CU&&r88Coex_)e=rtw88_phy_radio_set_txrx_1ss(&r88PHY_,r88CoexOneSS_);}if(!e){r88Operating_=op;r88Channel_=op.primary;r88RX_.current_width=(uint8_t)(op.width_mhz==80?2:op.width_mhz==40?1:0);}else{r88Operating_={};r88Channel_=0;core_.core_error=e;}return e;
+ e=r88Write(this,0x522,1,255);if(!e)e=rtw88_phy_radio_tune(&r88PHY_,op.primary,op.center,op.width_mhz,op.primary_index);if(!e&&calibrate){if(r88Coex_)e=rtw88_coex_rfk(r88Coex_,1);if(!e)e=rtw88_phy_radio_calibrate(&r88PHY_);if(r88Coex_){int end=rtw88_coex_rfk(r88Coex_,0);if(!e)e=end;}}if(!e){r88Operating_=op;r88Channel_=op.primary;r88RX_.current_width=(uint8_t)(op.width_mhz==80?2:op.width_mhz==40?1:0);}else{r88Operating_={};r88Channel_=0;core_.core_error=e;}return e;
 }
 uint16_t RTWUSBController::station88Rates(bool basic) const{const auto*n=core_.sc_ic.ic_bss;if(!n)return 0;uint16_t rates=rtw88RateMask(n->ni_rates,basic)&(r88Channel_>14?0xff0U:0xfffU);if(basic&&!rates){rates=rtw88RateMask(n->ni_rates,false)&(r88Channel_>14?0xff0U:0xfffU);rates&=(uint16_t)(0U-rates);}return rates;}
 int RTWUSBController::station88Hardware(ieee80211_state state){
@@ -288,16 +288,13 @@ int RTWUSBController::state88(ieee80211com*ic,ieee80211_state state,int arg){
   if(!error)error=rtw88_station_h2c(&r88Station_,rate.command);if(!error)error=rtw88_station_h2c(&r88Station_,media);if(!error)r88Media_=true;
   if(!error)error=r88Write(this,0x554,2,n->ni_intval);if(!error)error=station88Hardware(state);if(!error){r88Rates_=rate;update88EDCA(ic);if(r88Core_.firmware.last_error)error=r88Core_.firmware.last_error;else if(core_.core_error)error=core_.core_error;}}
  if(error)return rollback(error);error=core_.sc_newstate(ic,state,arg);if(error)return rollback(error);
- if(state==IEEE80211_S_RUN){error=rtw88_phy_radio_set_associated(&r88PHY_,1);if(!error&&r88Coex_)error=coex88Notify(RTW88_CX_ASSOC_FINISH,state);if(!error&&r88Coex_)error=coex88Notify(RTW88_CX_MEDIA_CONNECT,state);if(!error&&r88Coex_&&family_==RTW_WIFI_RTL8822CU&&!r88SMPSPending_)error=send88SMPS(r88CoexOneSS_);if(error)return rollback(error);r88RateReady_=true;nextCalibration(this);coex88Schedule();}if(state==IEEE80211_S_SCAN)nextScan(this);return 0;
+ if(state==IEEE80211_S_RUN){error=rtw88_phy_radio_set_associated(&r88PHY_,1);if(!error&&r88Coex_)error=coex88Notify(RTW88_CX_ASSOC_FINISH,state);if(!error&&r88Coex_)error=coex88Notify(RTW88_CX_MEDIA_CONNECT,state);if(error)return rollback(error);r88RateReady_=true;nextCalibration(this);coex88Schedule();}if(state==IEEE80211_S_SCAN)nextScan(this);return 0;
 }
 void RTWUSBController::update88EDCA(ieee80211com*ic){if(!ic||!ic->ic_softc)return;auto*core=static_cast<rtwn_softc*>(ic->ic_softc);auto*s=owner(core->sc_ops.cookie);if(!s->r88Station_.initialized||!s->r88Channel_)return;if(!s->cleanup88Authorized(true)){s->r88Channel_=0;if(s->core_.sc_newstate)(void)s->core_.sc_newstate(ic,IEEE80211_S_INIT,-1);return;}if(r88RadioState(s,s->r88Channel_)!=2)return;const auto*n=ic->ic_bss;const auto*parameters=((ic->ic_flags&IEEE80211_F_QOS)&&n&&(n->ni_flags&IEEE80211_NODE_QOS))?ic->ic_edca_ac:ieee80211_edca_table[s->r88Channel_>14?IEEE80211_MODE_11A:(s->station88Rates(false)&0xff0)?IEEE80211_MODE_11G:IEEE80211_MODE_11B];rtw88_station_edca a[4]{};for(unsigned i=0;i<4;i++){const auto&p=parameters[i];a[i]={p.ac_aifsn,p.ac_ecwmin,p.ac_ecwmax,p.ac_txoplimit};}int e=rtw88_station_set_edca(&s->r88Station_,(ic->ic_flags&IEEE80211_F_SHSLOT)!=0,a);if(e)core->core_error=e;}
-bool RTWUSBController::uses88FirmwareRate() const{return is88Family()&&!core_.core_error&&coex88Ready()&&running_&&!stopping_&&present_&&!sleeping_&&usbError_==kIOReturnSuccess&&r88Media_&&r88RateReady_&&r88Station_.initialized&&r88MAC_.mac_ready&&!r88Core_.firmware.last_error&&core_.sc_ic.ic_state==IEEE80211_S_RUN&&core_.sc_ic.ic_bss&&r88RadioState(const_cast<RTWUSBController*>(this),r88Channel_)==2;}
+bool RTWUSBController::uses88FirmwareRate() const{return !core_.core_error&&coex88Ready()&&running_&&!stopping_&&present_&&!sleeping_&&usbError_==kIOReturnSuccess&&r88Media_&&r88RateReady_&&r88Station_.initialized&&r88MAC_.mac_ready&&!r88Core_.firmware.last_error&&core_.sc_ic.ic_state==IEEE80211_S_RUN&&core_.sc_ic.ic_bss&&r88RadioState(const_cast<RTWUSBController*>(this),r88Channel_)==2;}
 bool RTWUSBController::uses88HighThroughput() const{return uses88FirmwareRate()&&r88Rates_.rates.ht&&r88Rates_.width_mhz==r88Operating_.width_mhz;}
 bool RTWUSBController::accepts88ReceiveRate(const rtw_rx_packet&p) const{
- if(!is88Family()||!running_||stopping_||!present_||sleeping_||core_.core_error||
-    usbError_!=kIOReturnSuccess||r88Core_.firmware.last_error||!coex88Ready()||
-    p.bandwidth_code>2||!r88Station_.initialized||!r88Channel_||
-    !r88RadioState(const_cast<RTWUSBController*>(this),r88Channel_))return false;
+ if(!running_||stopping_||!present_||sleeping_||core_.core_error||usbError_!=kIOReturnSuccess||r88Core_.firmware.last_error||!coex88Ready()||p.bandwidth_code>2||!r88Station_.initialized||!r88Channel_||!r88RadioState(const_cast<RTWUSBController*>(this),r88Channel_))return false;
  /* Pinned page1 RXSC0 reports current RF width on22C and RF_MODE on21C/
   * 22B even for legacy OFDM. Keep that metadata literal; CCK is20MHz. */
  if(p.rate_index<12)return p.rate_index<4?!p.bandwidth_code&&r88Channel_<=14:

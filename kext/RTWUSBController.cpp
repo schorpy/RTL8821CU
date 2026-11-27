@@ -66,11 +66,7 @@ IOReturn RTWUSBController::selectMedium(const IONetworkMedium *medium) {
     return medium && setSelectedMedium(medium) ? kIOReturnSuccess : kIOReturnBadArgument;
 }
 bool RTWUSBController::authorized() const {
-    return attached_ && running_ && radioReady_ && joinRequested_ && present_ &&
-        !sleeping_ && !dfsTXBlocked() && usbError_ == kIOReturnSuccess && !core_.core_error &&
-        core_.sc_ic.ic_state == IEEE80211_S_RUN && core_.sc_ic.ic_bss &&
-        (family_!=RTW_WIFI_RTL8814AU||(!acCore_.io_error&&acCore_.phy_initialized&&uses8814FirmwareRate()))&&
-        (!is8812Family()||uses8812FirmwareRate())&&(!is88Family()||uses88FirmwareRate())&&(family_!=RTW_WIFI_RTL8192DU||uses8192DUFirmwareRate())&&(!is8192FUFamily()||uses8192FUFirmwareRate())&&(!is8710BUFamily()||uses8710BUFirmwareRate())&&(!is8723Family()||uses8723FirmwareRate())&&core_.sc_ic.ic_bss->ni_port_valid;
+    return attached_&&running_&&radioReady_&&joinRequested_&&present_&&!sleeping_&&!dfsTXBlocked()&&usbError_ == kIOReturnSuccess&&!core_.core_error&&core_.sc_ic.ic_state == IEEE80211_S_RUN&&core_.sc_ic.ic_bss&&(uses88FirmwareRate())&&core_.sc_ic.ic_bss->ni_port_valid;
 }
 bool RTWUSBController::setLinkStatus(UInt32 state, const IONetworkMedium *medium, UInt64 speed, OSData *data) {
     if ((state & kIONetworkLinkActive) && !authorized()) {
@@ -128,7 +124,7 @@ void RTWUSBController::fault(IOReturn error) {
 int RTWUSBController::vendorRequest(bool input, uint16_t address, uint8_t *bytes, size_t length) {
     if (!present_ || !usbOpened_ || !usb_ || sleeping_ || usbError_ != kIOReturnSuccess) return ENXIO;
     if (!bytes || !length || length > 254) return EINVAL;
-    if(!input)rtw_dfs_txpause_guard(dfsTXHold_,family_==RTW_WIFI_RTL8192DU,address,bytes,length);
+    if(!input)rtw_dfs_txpause_guard(dfsTXHold_,false,address,bytes,length);
     StandardUSB::DeviceRequest request{};
     request.bmRequestType = input ? 0xc0 : 0x40;
     request.bRequest = 0x05; request.wValue = OSSwapHostToLittleInt16(address);
@@ -203,7 +199,7 @@ int RTWUSBController::loadFirmware(void*p,u_char **bytes,size_t *length) {
 void RTWUSBController::busMAC(void*p) { auto*s=owner(p);int e=rtw92eu_mac_init(&s->core_);if(e&&!s->core_.core_error)s->core_.core_error=e; }
 void RTWUSBController::busBB(void*p) { auto*s=owner(p);int e=rtw92eu_bb_init(&s->core_);if(e&&!s->core_.core_error)s->core_.core_error=e; }
 void RTWUSBController::busAggregation(void*p) { auto*s=owner(p);int e=rtw92eu_aggr_init(&s->core_,s->rxPipe_->getSpeed()==kUSBHostConnectionSpeedHigh);if(e&&!s->core_.core_error)s->core_.core_error=e; }
-int RTWUSBController::busAllocate(void*p) { auto*s=owner(p);if(s->isLegacyRecoveryFamily()){const int e=s->beginFamilyStart();if(e)return e;}return s->allocateTransfers(); }
+int RTWUSBController::busAllocate(void*p) { auto*s=owner(p);return s->allocateTransfers(); }
 int RTWUSBController::busInitialize(void*p) {
     auto*s=owner(p);
     const auto* initialBackend=rtw_backend_for_family(s->family_);
@@ -212,7 +208,7 @@ int RTWUSBController::busInitialize(void*p) {
     if(initialStation&&cancelled())return ENXIO;
     if (!s->core_.sc_ic.ic_if.iface || !s->stats_ || ioError(p)) return ENXIO;
     if(initialStation&&(s->rxRecovery_.initialDrainMask||s->rxRecovery_.stopDrainMask))return EBUSY;
-    if(s->family_==RTW_WIFI_RTL8192EU){write1(p,R92C_ACLK_MON,0);write1(p,R92C_USB_HRPWM,0);}
+    
     if (ioError(p)) return EIO;
     IOInterruptState lock=IOSimpleLockLockDisableInterrupt(s->completionLock_);
     bool restart=rtw_transfer_restart(&s->ledger_);IOSimpleLockUnlockEnableInterrupt(s->completionLock_,lock);
@@ -272,10 +268,7 @@ int RTWUSBController::busInitialize(void*p) {
     }
     /* rtwn_init already rebuilt DMA and reloaded firmware. Successful RX
      * submission certifies a fresh transport for untagged CCX feedback. */
-    if(s->family_==RTW_WIFI_RTL8188EU){
-        write1(p,R88E_TX_RPT_CTRL,read1(p,R88E_TX_RPT_CTRL)|R88E_TX_RPT_CTRL_EN);
-        if(ioError(p)){s->abortTransfers();return EIO;}
-    }
+    
     if(initialStation)s->rxRecovery_.initialConsecutive=0;
     s->rateTransportFresh_=true;
     s->watchdogTimer_->setTimeoutMS(1000);return 0;
@@ -286,8 +279,7 @@ void RTWUSBController::busStop(void*p) {
     s->abortTransfers();
     if(!s->familyStopDrained())return;
     int cleanup=ENXIO;
-    if(s->isLegacyRecoveryFamily()&&s->present_&&!s->sleeping_&&s->usbError_==kIOReturnSuccess)
-        cleanup=rtwLegacyPowerOffChecked(&s->core_);
+    
     s->recordFamilyCleanup(cleanup);s->freeTransfers();
 }
 int RTWUSBController::busBusy(void*p) { return owner(p)->hasFreeTX()?0:1; }
@@ -315,7 +307,7 @@ int RTWUSBController::stateTransition(ieee80211com *ic,ieee80211_state state,int
     if(!s->dfsStateAllowed(state,requestedChannel)){if(state==IEEE80211_S_AUTH&&!s->dfsTXBlocked())s->stopDFSStation();return EACCES;}
     if(state==IEEE80211_S_AUTH){const int power=s->prepareDFSPower(requestedChannel);if(power){s->stopDFSStation();return power;}}
     rtw_signal_reset(&s->signal_);
-    int result=s->is8723Family()?s->state8723(ic,state,argument):s->is8710BUFamily()?s->state8710BU(ic,state,argument):s->is8192FUFamily()?s->state8192FU(ic,state,argument):s->family_==RTW_WIFI_RTL8192DU?s->state8192DU(ic,state,argument):s->is88Family()?s->state88(ic,state,argument):s->is8812Family()?s->state8812(ic,state,argument):s->family_==RTW_WIFI_RTL8814AU?s->state8814(ic,state,argument):rtwn_newstate(ic,state,argument);
+    int result=s->state88(ic,state,argument);
     /* Some legacy register callbacks report a latched I/O error separately
      * from the backend return. It must not become a successful visit claim;
      * the diagnostic check leaves the transition's return value unchanged. */
@@ -485,7 +477,7 @@ bool RTWUSBController::discoverUSB() {
     if(parsed!=RTW_DESC_OK)return stage("endpoint-descriptor");
     if(endpoints_.num_bulk_in!=1)return stage("bulk-in-count");
     if(endpoints_.num_bulk_out<1||endpoints_.num_bulk_out>(family_==RTW_WIFI_RTL8814AU||family_==RTW_WIFI_RTL8723BU||is8812Family()||is88Family()?4:3))return stage("bulk-out-count");
-    if((family_==RTW_WIFI_RTL8814AU||is8812Family()||is88Family())&&endpoints_.num_bulk_out<2)return stage("bulk-out-minimum");
+    if(endpoints_.num_bulk_out<2)return stage("bulk-out-minimum");
     fact("RTWDiagUSBDiscoveryFailureEndpoint",endpoints_.bulk_in[0],8);
     rxPipe_=usb_->copyPipe(endpoints_.bulk_in[0]);if(!rxPipe_)return stage("bulk-in-pipe");
     for(unsigned p=0;p<endpoints_.num_bulk_out;p++) {
@@ -494,7 +486,7 @@ bool RTWUSBController::discoverUSB() {
         const auto*e=txPipes_[p]->getEndpointDescriptor();if(!e)return stage("bulk-out-descriptor");
         txMPS_[p]=USBToHost16(e->wMaxPacketSize)&0x7ff;
         fact("RTWDiagUSBDiscoveryMaxPacket",txMPS_[p],16);
-        if(txMPS_[p]!=64&&txMPS_[p]!=512&&!((family_==RTW_WIFI_RTL8814AU||is8812Family()||is88Family())&&txMPS_[p]==1024))return stage("bulk-out-max-packet");
+        if(txMPS_[p]!=64&&txMPS_[p]!=512&&!(txMPS_[p]==1024))return stage("bulk-out-max-packet");
     }
     core_.ac2idx[EDCA_AC_BK]=core_.ac2idx[EDCA_AC_BE]=endpoints_.num_bulk_out>=3?2:endpoints_.num_bulk_out==2?1:0;
     core_.ac2idx[EDCA_AC_VI]=endpoints_.num_bulk_out>=3?1:0;core_.ac2idx[EDCA_AC_VO]=0;
@@ -505,10 +497,7 @@ IOReturn RTWUSBController::initializePlatform() {
     reportStartStage("usb-discovery");
     if(!discoverUSB()){reportStartStage("usb-discovery",kIOReturnUnsupported);return kIOReturnUnsupported;}
     core_.chip=RTWN_CHIP_USB;core_.sc_flags=0;
-    if(family_==RTW_WIFI_RTL8192EU){core_.chip|=RTWN_CHIP_92E;core_.sc_flags=RTWN_FLAG_EXT_HDR;}
-    else if(family_==RTW_WIFI_RTL8188EU)core_.chip|=RTWN_CHIP_88E;
-    else if(family_==RTW_WIFI_RTL8192CU)core_.chip|=RTWN_CHIP_92C|RTWN_CHIP_88C;
-    else if(family_!=RTW_WIFI_RTL8814AU&&!is8812Family()&&!is88Family()&&family_!=RTW_WIFI_RTL8192DU&&family_!=RTW_WIFI_RTL8192FU&&family_!=RTW_WIFI_RTL8710BU&&family_!=RTW_WIFI_RTL8723BU)return kIOReturnUnsupported;
+    
     setProperty("RTWSiliconFamily",rtw_usb_wifi_family_name(family_));
     rtwn_ops&o=core_.sc_ops;o.cookie=this;o.delay_us=delayUS;o.write_region=writeRegion;o.io_error=ioError;
     o.read_1=read1;o.read_2=read2;o.read_4=read4;o.write_1=write1;o.write_2=write2;o.write_4=write4;
@@ -518,7 +507,7 @@ IOReturn RTWUSBController::initializePlatform() {
     o.next_calib=nextCalibration;o.cancel_calib=cancelCalibration;o.wait_async=waitAsync;
     device_.provider=usb_;device_._data=this;strlcpy(device_.dv_xname,rtw_usb_wifi_family_name(family_),sizeof(device_.dv_xname));
     reportStartStage("rtwn-attach");
-    int result=is8723Family()?attach8723():is8710BUFamily()?attach8710BU():is8192FUFamily()?attach8192FU():family_==RTW_WIFI_RTL8192DU?attach8192DU():is88Family()?attach88():is8812Family()?attach8812():family_==RTW_WIFI_RTL8814AU?attach8814():rtwn_attach(&device_,&core_,this);
+    int result=attach88();
     if(result){reportStartStage("rtwn-attach",fromErrno(result));return fromErrno(result);}
     attached_=true;
     const int recoveryIdentity=captureFamilyRecoveryIdentity();
@@ -527,7 +516,7 @@ IOReturn RTWUSBController::initializePlatform() {
     if(!nonzero||(core_.sc_ic.ic_myaddr[0]&1)||rtwn_io_error(&core_)){reportStartStage("efuse-mac",kIOReturnIOError);return kIOReturnIOError;}
     memcpy(mac_.bytes,core_.sc_ic.ic_myaddr,6);macReady_=true;
     core_.sc_ic.ic_newstate=stateTransition;core_.sc_ic.ic_scan_done=scanComplete;core_.sc_ic.ic_max_rssi=100;
-    core_.sc_ic.ic_ampdu_rx_start=family_==RTW_WIFI_RTL8192DU?ampdu8192DURXStart:ampduRXStart;core_.sc_ic.ic_ampdu_rx_stop=family_==RTW_WIFI_RTL8192DU?ampdu8192DURXStop:ampduRXStop;
+    core_.sc_ic.ic_ampdu_rx_start=ampduRXStart;core_.sc_ic.ic_ampdu_rx_stop=ampduRXStop;
     core_.sc_ic.ic_ampdu_tx_start=ampduTXStart;core_.sc_ic.ic_ampdu_tx_stop=ampduTXStop;
     core_.sc_ic.ic_flags&=~IEEE80211_F_AUTO_JOIN;
     super::setLinkStatus(kIONetworkLinkValid);
@@ -864,8 +853,7 @@ void RTWUSBController::drainCompletions(bool process) {
         ifq_clr_oactive(&core_.sc_ic.ic_if.if_snd);rtwn_start(&core_.sc_ic.ic_if);
         serviceTXOutputQueue();
     }
-    if(family_==RTW_WIFI_RTL8814AU)finish8814StopAfterDrain();
-    else finishFamilyStopAfterDrain();
+    finishFamilyStopAfterDrain();
     scheduleDeferredCleanup();
     release();
 }
@@ -900,21 +888,11 @@ void RTWUSBController::resetRateControl() {
     memset(r.bssid,0,sizeof(r.bssid));r.finalRate=0;
     auto*node=core_.sc_ic.ic_bss;
     r.hostHTCount=r.hostHTIndex=0;memset(r.hostHTRates,0,sizeof(r.hostHTRates));
-    if(family_==RTW_WIFI_RTL8188EU&&usesLegacyHighThroughput()) {
-        /* HT20 long-GI throughput order; SGI moves MCS5 above OFDM54.
-         * Every candidate is intersected with the AP's actual rate mask. */
-        uint8_t order[20]={0,1,2,4,12,5,3,6,13,7,14,8,15,9,16,10,17,11,18,19};
-        if(core_.rate_config.sgi20){order[16]=11;order[17]=17;}
-        bool initial=false;
-        for(auto hw:order)if(core_.rate_config.rate_mask&(1U<<hw)) {
-            if(!initial&&hw>=12){r.hostHTIndex=r.hostHTCount;initial=true;}
-            r.hostHTRates[r.hostHTCount++]=hw;
-        }
-    }
+    
     if(node){
-        if(family_!=RTW_WIFI_RTL8192CU&&family_!=RTW_WIFI_RTL8814AU&&!is8812Family()&&!is88Family()&&family_!=RTW_WIFI_RTL8192DU&&family_!=RTW_WIFI_RTL8192FU&&family_!=RTW_WIFI_RTL8710BU&&family_!=RTW_WIFI_RTL8723BU)node->ni_txrate=0;
+        
         IEEE80211_ADDR_COPY(r.bssid,node->ni_bssid);
-        r.active=family_!=RTW_WIFI_RTL8192CU&&family_!=RTW_WIFI_RTL8814AU&&!is8812Family()&&!is88Family()&&family_!=RTW_WIFI_RTL8192DU&&family_!=RTW_WIFI_RTL8192FU&&family_!=RTW_WIFI_RTL8710BU&&family_!=RTW_WIFI_RTL8723BU&&running_&&!stopping_&&rateTransportFresh_&&core_.sc_ic.ic_state==IEEE80211_S_RUN;
+        r.active=false;
     }
 }
 void RTWUSBController::handleTxReport(const uint8_t*bytes,size_t length) {
@@ -923,20 +901,13 @@ void RTWUSBController::handleTxReport(const uint8_t*bytes,size_t length) {
        !node||!r.active||!rateTransportFresh_||!IEEE80211_ADDR_EQ(r.bssid,node->ni_bssid)||
        !r.pendingReports){++r.ignored;return;}
     rtw_92e_tx_report report{};bool packetOK=true;
-    if(family_==RTW_WIFI_RTL8188EU){
-        rtw_88e_tx_report legacy{};
-        if(!rtw_88e_parse_tx_report(bytes,length,&legacy)){++r.invalid;return;}
-        report=legacy.report;packetOK=legacy.packet_ok;
-    }else if(family_==RTW_WIFI_RTL8192EU){
-        if(bytes&&length&&bytes[0]!=3U){++r.ignored;return;}
-        if(!rtw_92e_parse_tx_report(bytes,length,&report)){++r.invalid;return;}
-    }else {++r.ignored;return;}
+    {++r.ignored;return;}
     /* The C2H sequence is not a per-MPDU tag. Repeated values are legal
      * feedback candidates, bounded by this epoch's pending SPE requests. */
-    if(family_==RTW_WIFI_RTL8192EU&&r.seenSequence&&r.lastSequence==report.event_sequence)++r.repeatedSequences;
+    
     static const uint8_t values[12]={2,4,11,22,12,18,24,36,48,72,96,108};
     bool negotiated=false;
-    if(usesFirmwareRate()||(family_==RTW_WIFI_RTL8188EU&&usesLegacyHighThroughput()))negotiated=(core_.rate_config.rate_mask & (1U<<report.final_rate))!=0;
+    
     if(report.final_rate<12 && node->ni_rates.rs_nrates<=nitems(node->ni_rates.rs_rates))
         for(unsigned i=0;i<node->ni_rates.rs_nrates;i++)
             if((node->ni_rates.rs_rates[i]&IEEE80211_RATE_VAL)==values[report.final_rate])negotiated=true;
@@ -948,27 +919,14 @@ void RTWUSBController::handleTxReport(const uint8_t*bytes,size_t length) {
     /* Count RF report outcomes, never USB completions. A failed packet with
      * zero retries is still a failed AMRR sample, not a clean success. */
     if(report.retries||failed)++r.retried;
-    if(!usesFirmwareRate()){
+    {
         if(r.node.amn_txcnt<~0U)++r.node.amn_txcnt;
         if((report.retries||failed)&&r.node.amn_retrycnt<~0U)++r.node.amn_retrycnt;
     }
 }
 void RTWUSBController::chooseRateControl() {
     auto&r=rateControl_;auto*node=core_.sc_ic.ic_bss;
-    if(family_==RTW_WIFI_RTL8188EU&&usesLegacyHighThroughput()&&authorized()&&
-       r.active&&rateTransportFresh_&&IEEE80211_ADDR_EQ(r.bssid,node->ni_bssid)&&
-       r.hostHTCount&&r.hostHTIndex<r.hostHTCount) {
-        uint8_t previous=r.hostHTIndex;
-        ieee80211_amrr_choose_index(&r.policy,&r.hostHTIndex,r.hostHTCount,&r.node);
-        if(previous!=r.hostHTIndex)++r.changes;
-    } else if(!usesLegacyHighThroughput()&&!usesFirmwareRate()&&!usesLegacyFirmwareRate()&&!uses8814FirmwareRate()&&!is8812Family()&&!is88Family()&&family_!=RTW_WIFI_RTL8192DU&&family_!=RTW_WIFI_RTL8192FU&&family_!=RTW_WIFI_RTL8710BU&&family_!=RTW_WIFI_RTL8723BU&&running_&&!stopping_&&authorized()&&core_.sc_ic.ic_state==IEEE80211_S_RUN&&
-       node&&r.active&&rateTransportFresh_&&IEEE80211_ADDR_EQ(r.bssid,node->ni_bssid)&&
-       node->ni_rates.rs_nrates&&node->ni_rates.rs_nrates<=nitems(node->ni_rates.rs_rates)&&
-       node->ni_txrate<node->ni_rates.rs_nrates){
-        uint8_t previous=node->ni_txrate;
-        ieee80211_amrr_choose(&r.policy,node,&r.node);
-        if(node->ni_txrate!=previous)++r.changes;
-    }
+    
     publishRateControlDiagnostics();
 }
 void RTWUSBController::publishRateControlDiagnostics() {
@@ -979,30 +937,24 @@ void RTWUSBController::publishRateControlDiagnostics() {
     uint64_t selected=0;
     if(associated&&node->ni_rates.rs_nrates<=nitems(node->ni_rates.rs_rates)&&node->ni_txrate<node->ni_rates.rs_nrates)
         selected=node->ni_rates.rs_rates[node->ni_txrate]&IEEE80211_RATE_VAL;
-    if(usesFirmwareRate()||usesLegacyFirmwareRate()||uses8814FirmwareRate()||uses8812FirmwareRate()||uses88FirmwareRate()||uses8192DUFirmwareRate()||uses8192FUFirmwareRate()||uses8710BUFirmwareRate()||uses8723FirmwareRate())selected=0;
-    const bool legacyHT=usesLegacyHighThroughput();
-    if(legacyHT&&family_==RTW_WIFI_RTL8188EU) {
-        const uint8_t hw=legacyHostHTRate();
-        static const uint8_t legacy[12]={2,4,11,22,12,18,24,36,48,72,96,108};
-        static const uint8_t lgi[8]={13,26,39,52,78,104,117,130};
-        static const uint8_t sgi[8]={14,29,43,58,87,116,130,144};
-        selected=hw<12?legacy[hw]:hw<20?(core_.rate_config.sgi20?sgi[hw-12]:lgi[hw-12]):0;
-    }
-    publishDiagnosticCounter("RTWDiagFirmwareRateControl",(uint64_t)(usesFirmwareRate()||usesLegacyFirmwareRate()||uses8814FirmwareRate()||uses8812FirmwareRate()||uses88FirmwareRate()||uses8192DUFirmwareRate()||uses8192FUFirmwareRate()||uses8710BUFirmwareRate()||uses8723FirmwareRate()));
+    if(uses88FirmwareRate())selected=0;
+    const bool legacyHT=false;
+    
+    publishDiagnosticCounter("RTWDiagFirmwareRateControl",(uint64_t)(uses88FirmwareRate()));
     publishDiagnosticCounter("RTWDiagSiliconFamily",(uint64_t)family_);
     publishDiagnosticCounter("RTWDiagTXRate500Kbps",selected);
     const auto* hwRate=associated&&uses88FirmwareRate()?&r88Rates_.rates:associated&&uses8814FirmwareRate()?&acRateConfig_:nullptr;
     const bool r88HT=associated&&uses88FirmwareRate()&&r88Rates_.rates.ht;
-    const bool acHT=hwRate&&hwRate->ht,auHT=associated&&uses8812HighThroughput();
+    const bool acHT=hwRate&&hwRate->ht,auHT=false;
     const bool auVHT=auHT&&auRateConfig_.vht;
     const bool r88VHT=r88HT&&r88Rates_.vht;
-    const bool duHT=associated&&uses8192DUFirmwareRate()&&duMAC_.rates.ht,fuHT=associated&&uses8192FUHighThroughput(),buHT=associated&&uses8710BUHighThroughput(),r23HT=associated&&uses8723FirmwareRate()&&(r23Rates_.mask&0xff000U);
-    const bool htNegotiated=usesFirmwareRate()||legacyHT||acHT||auHT||duHT||fuHT||buHT||r23HT;
+    const bool duHT=false,fuHT=false,buHT=false,r23HT=false;
+    const bool htNegotiated=legacyHT||acHT||auHT||duHT||fuHT||buHT||r23HT;
     publishDiagnosticCounter("RTWDiagHTNegotiated",(uint64_t)htNegotiated);
     publishDiagnosticCounter("RTWDiagVHTNegotiated",(uint64_t)(auVHT||r88VHT));
     publishDiagnosticCounter("RTWDiagHTRateMask",htNegotiated?(uint64_t)(r23HT?r23Rates_.mask:buHT?buRate_.mask:fuHT?fuRate_.mask:duHT?duMAC_.rates.mask:auHT?auRateConfig_.mask:acHT?hwRate->mask:core_.rate_config.rate_mask):0);
-    publishDiagnosticCounter("RTWDiagHTSGI20Negotiated",(uint64_t)(((usesFirmwareRate()||legacyHT)&&core_.rate_config.sgi20)||(r23HT&&r23Rates_.sgi)||(buHT&&buRate_.width_mhz==20&&buRate_.sgi)||(fuHT&&fuRate_.width_mhz==20&&fuRate_.sgi)||(duHT&&duMAC_.rates.sgi20)||(acHT&&(!r88HT||r88Rates_.width_mhz==20)&&hwRate->sgi20)||(auHT&&auRateConfig_.bandwidth_mhz==20&&auRateConfig_.short_gi)));
-    publishDiagnosticCounter("RTWDiagHTSGI40Negotiated",(uint64_t)((usesFirmwareRate()&&core_.rate_config.sgi40)||(r88HT&&r88Rates_.width_mhz==40&&hwRate->sgi20)||(buHT&&buRate_.width_mhz==40&&buRate_.sgi)||(fuHT&&fuRate_.width_mhz==40&&fuRate_.sgi)||(auHT&&auRateConfig_.bandwidth_mhz==40&&auRateConfig_.short_gi)));
+    publishDiagnosticCounter("RTWDiagHTSGI20Negotiated",(uint64_t)(((legacyHT)&&core_.rate_config.sgi20)||(r23HT&&r23Rates_.sgi)||(buHT&&buRate_.width_mhz==20&&buRate_.sgi)||(fuHT&&fuRate_.width_mhz==20&&fuRate_.sgi)||(duHT&&duMAC_.rates.sgi20)||(acHT&&(!r88HT||r88Rates_.width_mhz==20)&&hwRate->sgi20)||(auHT&&auRateConfig_.bandwidth_mhz==20&&auRateConfig_.short_gi)));
+    publishDiagnosticCounter("RTWDiagHTSGI40Negotiated",(uint64_t)((r88HT&&r88Rates_.width_mhz==40&&hwRate->sgi20)||(buHT&&buRate_.width_mhz==40&&buRate_.sgi)||(fuHT&&fuRate_.width_mhz==40&&fuRate_.sgi)||(auHT&&auRateConfig_.bandwidth_mhz==40&&auRateConfig_.short_gi)));
     publishDiagnosticCounter("RTWDiagVHTSGI80Negotiated",(uint64_t)((r88VHT&&r88Rates_.width_mhz==80&&hwRate->sgi20)||(auVHT&&auRateConfig_.bandwidth_mhz==80&&auRateConfig_.short_gi)));
     publishDiagnosticCounter("RTWDiagHTChannelWidthMHz",(uint64_t)(r88HT?r88Rates_.width_mhz:r23HT||legacyHT?20:buHT?buRate_.width_mhz:fuHT?fuRate_.width_mhz:duHT?20:auHT?auRateConfig_.bandwidth_mhz:acHT?20:usesFirmwareRate()?(core_.rate_config.bw40?40:20):0));
     publishDiagnosticCounter("RTWDiagHTTXStreams",htNegotiated?(uint64_t)(r23HT||buHT?1:fuHT?((fuRate_.mask&0x0ff00000U)?2:1):duHT?((duMAC_.rates.mask&0x0ff00000U)?2:1):auHT?auRateConfig_.streams:acHT?hwRate->tx_streams:core_.rate_config.tx_streams):0);
@@ -1027,22 +979,22 @@ void RTWUSBController::publishRateControlDiagnostics() {
 }
 int RTWUSBController::sendFrame(mbuf_t packet,ieee80211_node*node) {
     if(!dfsFrameAllowed(packet,node)){if(packet)mbuf_freem(packet);return EACCES;}
-    if(is8723Family())return send8723Frame(packet,node);
-    if(is8710BUFamily())return send8710BUFrame(packet,node);
-    if(is8192FUFamily())return send8192FUFrame(packet,node);
-    if(family_==RTW_WIFI_RTL8192DU)return send8192DUFrame(packet,node);
-    if(is88Family())return send88Frame(packet,node);
-    if(is8812Family())return send8812Frame(packet,node);
+    
+    
+    
+    
+    return send88Frame(packet,node);
+    
     if(!packet)return EINVAL;
     if(!running_||stopping_||!present_||usbError_!=kIOReturnSuccess||!node){mbuf_freem(packet);return ENETDOWN;}
-    if(family_==RTW_WIFI_RTL8814AU&&(!acCore_.phy_initialized||acCore_.io_error)){mbuf_freem(packet);return ENETDOWN;}
+    
     ieee80211_frame header{};size_t length=mbuf_pkthdr_len(packet);
     if(length<sizeof(header)||length>4096||mbuf_copydata(packet,0,sizeof(header),&header)){mbuf_freem(packet);return EINVAL;}
     auto&ic=core_.sc_ic;
     const bool data=(header.i_fc[0]&IEEE80211_FC0_TYPE_MASK)==IEEE80211_FC0_TYPE_DATA;
     const bool multicast=(header.i_addr1[0]&1)!=0;
     const bool qos=data&&(header.i_fc[0]&IEEE80211_FC0_SUBTYPE_QOS);
-    if(family_!=RTW_WIFI_RTL8192EU&&family_!=RTW_WIFI_RTL8814AU&&qos&&!usesLegacyHighThroughput()){mbuf_freem(packet);return EINVAL;}
+    if(qos){mbuf_freem(packet);return EINVAL;}
     const size_t headerLength=qos?sizeof(header)+2:sizeof(header);
     uint8_t qosBytes[2]{},llc[8]{};
     if((header.i_fc[1]&IEEE80211_FC1_DIR_MASK)==IEEE80211_FC1_DIR_DSTODS ||
@@ -1065,12 +1017,12 @@ int RTWUSBController::sendFrame(mbuf_t packet,ieee80211_node*node) {
     for(unsigned i=RXSlots;i<RTW_TRANSFER_SLOTS;i++)if(!(ledger_.pending&(1U<<i))){index=i;break;}
     IOSimpleLockUnlockEnableInterrupt(completionLock_,lock);
     if(index==RTW_TRANSFER_SLOTS||length>4096){mbuf_freem(packet);return ENOBUFS;}
-    const bool firmware=qos&&!multicast&&!eapol&&node==ic.ic_bss&&usesFirmwareRate();
-    const bool legacyHT=qos&&!multicast&&!eapol&&node==ic.ic_bss&&usesLegacyHighThroughput();
-    const bool legacyFirmware=data&&!multicast&&!eapol&&node==ic.ic_bss&&usesLegacyFirmwareRate()&&(!usesLegacyHighThroughput()||qos);
-    const bool gen2=family_==RTW_WIFI_RTL8192EU;
-    const bool ac8814=family_==RTW_WIFI_RTL8814AU;
-    const bool acFirmware=data&&!multicast&&!eapol&&node==ic.ic_bss&&uses8814FirmwareRate()&&(!acRateConfig_.ht||qos);
+    const bool firmware=false;
+    const bool legacyHT=false;
+    const bool legacyFirmware=false;
+    const bool gen2=false;
+    const bool ac8814=false;
+    const bool acFirmware=false;
     const size_t descriptorLength=(gen2||ac8814)?40U:32U;
     unsigned ac=data?(qos?ieee80211_up_to_ac(&ic,tid):EDCA_AC_BE):EDCA_AC_VO;
     unsigned pipeIndex=ac8814&&multicast?0:core_.ac2idx[ac];
@@ -1136,7 +1088,7 @@ int RTWUSBController::sendFrame(mbuf_t packet,ieee80211_node*node) {
     if(rtw_tx_total_transfer_size_for_descriptor(descriptorLength,length,txMPS_[pipeIndex],&total)!=RTW_PACKETS_OK||total>TXCapacity){mbuf_freem(packet);return EINVAL;}
     auto*t=&transfers_[index];auto*bytes=static_cast<uint8_t*>(t->memory->getBytesNoCopy());
     bzero(bytes,total);
-    if(!ac8814&&!(gen2?rtw_92e_make_tx_descriptor_ex(length,&options,bytes):rtw_92c_make_tx_descriptor_ex(length,family_==RTW_WIFI_RTL8188EU,qos,&options,bytes))){mbuf_freem(packet);return EINVAL;}
+    if(!ac8814&&!(gen2?rtw_92e_make_tx_descriptor_ex(length,&options,bytes):rtw_92c_make_tx_descriptor_ex(length,false,qos,&options,bytes))){mbuf_freem(packet);return EINVAL;}
     unsigned protection=0;
     if(options.data){
         unsigned htprotection=node->ni_htop1&IEEE80211_HTOP1_PROT_MASK;
@@ -1183,7 +1135,7 @@ int RTWUSBController::sendFrame(mbuf_t packet,ieee80211_node*node) {
         requestReport=false;
         /* Thermal tracking retains the effective rate from accepted C2H. */
     }else if(gen2)descriptorOK=rtw_92e_tx_protection(protection,bytes)&&rtw_92e_tx_report_request(requestReport?1:0,bytes);
-    else descriptorOK=rtw_92c_tx_protection(protection,bytes)&&rtw_92c_tx_report_request(family_==RTW_WIFI_RTL8188EU,requestReport?1:0,bytes);
+    else descriptorOK=rtw_92c_tx_protection(protection,bytes)&&rtw_92c_tx_report_request(false,requestReport?1:0,bytes);
     if(!descriptorOK||mbuf_copydata(packet,0,length,bytes+descriptorLength)){mbuf_freem(packet);return EINVAL;}
     mbuf_freem(packet);
     int error=submit(index,txPipes_[pipeIndex],(uint32_t)total);
@@ -1203,13 +1155,8 @@ void RTWUSBController::updateFirmwareRSSI(const rtw_rx_packet&p,int dbm,unsigned
     if(!p.phy_status_present||!rtw_signal_valid_dbm(dbm)||
        core_.sc_ic.ic_state!=IEEE80211_S_RUN||!n||
        !rtw_signal_from_ap(p.mpdu,p.mpdu_length,n->ni_bssid))return;
-    if(family_==RTW_WIFI_RTL8814AU){
-        if(percent>100U)return;
-        acRSSI_=(uint8_t)percent;
-    }
-    if(family_==RTW_WIFI_RTL8192CU||family_==RTW_WIFI_RTL8188EU||family_==RTW_WIFI_RTL8192EU)
-        rtwn_update_avgrssi(&core_,p.rate_index,(int8_t)dbm);
-    else{
+    
+    {
         const auto value=rtw_signal_node_value(dbm);
         core_.avg_pwdb=core_.avg_pwdb<0?value:(core_.avg_pwdb*19+value)/20;
     }
@@ -1254,7 +1201,7 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
     mbuf_list list=MBUF_LIST_INITIALIZER();
     while(decodeUSBFrame(&iterator,&frame,&reportType)==RTW_PACKETS_OK){
         const auto&p=frame.payload;
-        if(reportType){++rxDiag_.c2h;if(reportType==7)handle8723C2H(p.mpdu,p.mpdu_length);else if(reportType==6)handle88C2H(p.mpdu,p.mpdu_length);else if(reportType==5){if(is8192FUFamily())handle8192FUC2H(p.mpdu,p.mpdu_length);else if(is8710BUFamily())handle8710BUC2H(p.mpdu,p.mpdu_length);else handle8812C2H(p.mpdu,p.mpdu_length);}else if(reportType==4)handle8814C2H(p.mpdu,p.mpdu_length);else if(reportType==1)handleTxReport(p.mpdu,p.mpdu_length);continue;}
+        if(reportType){++rxDiag_.c2h;if(reportType==7)handle8723C2H(p.mpdu,p.mpdu_length);else if(reportType==6)handle88C2H(p.mpdu,p.mpdu_length);else if(reportType==5){handle8812C2H(p.mpdu,p.mpdu_length);}else if(reportType==4)handle8814C2H(p.mpdu,p.mpdu_length);else if(reportType==1)handleTxReport(p.mpdu,p.mpdu_length);continue;}
         uint64_t*drop=nullptr;
         /* RTL radio ABI: while the AWDL hook is attached, every received
          * 802.11 frame whose A3 is the AWDL BSSID goes to the hook as raw
@@ -1278,11 +1225,10 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
                 continue;
             }
         }
-        const bool authorizedHT=authorized()&&(usesFirmwareRate()||usesLegacyHighThroughput()||(uses8814FirmwareRate()&&acRateConfig_.ht)||uses88HighThroughput()||uses8812HighThroughput()||uses8192FUHighThroughput()||uses8710BUHighThroughput()||(uses8723FirmwareRate()&&(r23Rates_.mask&0xff000U))||(uses8192DUFirmwareRate()&&duMAC_.rates.ht));
+        const bool authorizedHT=authorized()&&(uses88HighThroughput());
         const uint8_t*peer=core_.sc_ic.ic_bss?core_.sc_ic.ic_bss->ni_bssid:nullptr;
         rtw_rx_admission_reason admissionReason=RTW_RX_REJECT_RATE;
-        if(((family_==RTW_WIFI_RTL8192CU||family_==RTW_WIFI_RTL8188EU)&&!acceptsLegacyReceiveRate(p))||(is8723Family()&&(p.rate_index>=20||(p.rate_index>=12&&(!uses8723FirmwareRate()||!(r23Rates_.mask&0xff000U)||p.bandwidth_code))))||(is8710BUFamily()&&!accepts8710BUReceiveRate(p))||(is8192FUFamily()&&!accepts8192FUReceiveRate(p))||(family_==RTW_WIFI_RTL8192DU&&p.rate_index>=12U+8U*core_.nrxchains)||(is8812Family()&&!accepts8812ReceiveRate(p))||(is88Family()&&!accepts88ReceiveRate(p))||(family_==RTW_WIFI_RTL8814AU&&p.rate_index>27)||
-           (family_!=RTW_WIFI_RTL8192CU&&family_!=RTW_WIFI_RTL8188EU&&family_!=RTW_WIFI_RTL8192EU&&family_!=RTW_WIFI_RTL8814AU&&!is88Family()&&!is8812Family()&&family_!=RTW_WIFI_RTL8192DU&&family_!=RTW_WIFI_RTL8192FU&&family_!=RTW_WIFI_RTL8710BU&&family_!=RTW_WIFI_RTL8723BU&&p.rate_index>=12))drop=&rxDiag_.invalidFrameDrops;
+        if((!accepts88ReceiveRate(p)))drop=&rxDiag_.invalidFrameDrops;
         else if(p.crc_error)drop=&rxDiag_.crcDrops;
         else if(p.icv_error)drop=&rxDiag_.icvDrops;
         else if((admissionReason=rtw_92e_rx_frame_reason(p.mpdu,p.mpdu_length,authorizedHT,
@@ -1337,27 +1283,8 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
         int measuredRSSI=0;
         unsigned firmwarePercent=0;
         unsigned scanPhysicalChannel=0;
-        if(family_==RTW_WIFI_RTL8814AU&&p.phy_status_present){
-            rtw_8814au_rx_frame acFrame{};acFrame.packet=p;rtw_8814au_phy_status phy{};
-            if(rtw_8814au_parse_phy(&acFrame,acCore_.board.antenna_rx,&phy)){
-                measuredRSSI=phy.signal_dbm;
-                scanPhysicalChannel=phy.channel;
-                firmwarePercent=phy.rssi;
-            }
-        }else if(is8723Family()){
-            measuredRSSI=sample8723RSSI(p);
-        }else if(is8710BUFamily()){
-            measuredRSSI=sample8710BURSSI(p);
-        }else if(is8192FUFamily()){
-            measuredRSSI=sample8192FURSSI(p);
-        }else if(family_==RTW_WIFI_RTL8192DU){
-            measuredRSSI=sample8192DURSSI(p);
-        }else if(is88Family()){
+        {
             measuredRSSI=sample88RSSI(p);
-        }else if(is8812Family()){
-            measuredRSSI=sample8812RSSI(p);
-        }else if(p.phy_status_present&&p.phy_info_length>=sizeof(r92c_rx_phystat)){
-            measuredRSSI=rtwn_get_rssi(&core_,p.rate_index,const_cast<uint8_t*>(p.phy_info));
         }
         if(rtw_signal_valid_dbm(measuredRSSI)){
             info.rxi_rssi=rtw_signal_node_value(measuredRSSI);
@@ -1399,45 +1326,17 @@ void RTWUSBController::calibAction(OSObject*o,IOTimerEventSource*) {
     if(s->dfsTXBlocked())return;
     if(!s->running_||s->stopping_)return;
     if(s->rxRecovery_.pending){s->calibTimer_->setTimeoutMS(100);return;}
-    if(s->is8723Family()){
-        int e=s->tick8723();
-        if(e){s->core_.core_error=e;s->quiesce(false);}
-        else if(s->core_.sc_ic.ic_state==IEEE80211_S_RUN)s->calibTimer_->setTimeoutMS(2000);
-        return;
-    }
-    if(s->is8710BUFamily()){
-        int e=s->tick8710BU();
-        if(e){s->core_.core_error=e;s->quiesce(false);}
-        else if(s->core_.sc_ic.ic_state==IEEE80211_S_RUN)s->calibTimer_->setTimeoutMS(2000);
-        return;
-    }
-    if(s->is8192FUFamily()){
-        int e=s->tick8192FU();
-        if(e){s->core_.core_error=e;s->quiesce(false);}
-        else if(s->core_.sc_ic.ic_state==IEEE80211_S_RUN)s->calibTimer_->setTimeoutMS(2000);
-        return;
-    }
-    if(s->family_==RTW_WIFI_RTL8192DU){
-        int e=s->tick8192DU();
-        if(e){s->core_.core_error=e;s->quiesce(false);}
-        else if(s->core_.sc_ic.ic_state==IEEE80211_S_RUN)s->calibTimer_->setTimeoutMS(2000);
-        return;
-    }
-    if(s->is88Family()){
+    
+    
+    
+    
+    {
         int e=s->tick88();
         if(e){s->core_.core_error=e;s->quiesce(false);}else s->calibTimer_->setTimeoutMS(2000);
         return;
     }
-    if(s->is8812Family()){
-        int e=s->tick8812();
-        if(e){s->core_.core_error=e;s->quiesce(false);}else s->calibTimer_->setTimeoutMS(2000);
-        return;
-    }
-    if(s->family_==RTW_WIFI_RTL8814AU){
-        int e=s->tick8814();
-        if(e){s->record8814Failure(AUThermal,e);s->core_.core_error=e;s->quiesce(false);}else s->calibTimer_->setTimeoutMS(2000);
-        return;
-    }
+    
+    
     auto&d=s->calibDiag_;
     d.calls++;
     d.lastStartMS=nowMS();
@@ -1612,7 +1511,7 @@ void RTWUSBController::quiesce(bool erase) {
     resetRateControl();
     if(auto*queue=getOutputQueue()){queue->stop();queue->flush();}
     super::setLinkStatus(kIONetworkLinkValid);
-    if(attached_){core_.sc_ic.ic_if.if_flags&=~IFF_UP;if(is8723Family())stop8723();else if(is8710BUFamily())stop8710BU();else if(is8192FUFamily())stop8192FU();else if(family_==RTW_WIFI_RTL8192DU)stop8192DU();else if(is88Family())stop88();else if(is8812Family())stop8812();else if(family_==RTW_WIFI_RTL8814AU)stop8814();else rtwn_stop(&core_.sc_ic.ic_if);ifq_flush(&core_.sc_ic.ic_if.if_snd);}
+    if(attached_){core_.sc_ic.ic_if.if_flags&=~IFF_UP;stop88();ifq_flush(&core_.sc_ic.ic_if.if_snd);}
     else if(completionLock_)abortTransfers();
     if(scanDiag_.state==rtw::ScanDiagnosticState::Active){
         rtw::scanDiagnosticsTransition(scanDiag_,true,rtw::ScanDiagnosticTransition::Init,0,0);
@@ -1626,12 +1525,12 @@ IOReturn RTWUSBController::enableStation() {
     if(!attached_||!present_||sleeping_||usbError_!=kIOReturnSuccess||core_.core_error||!netif_||!stats_)return kIOReturnNotReady;
     if(enabled_&&running_)return kIOReturnSuccess;
     core_.sc_ic.ic_if.if_flags|=IFF_UP;
-    int result=is8723Family()?start8723():is8710BUFamily()?start8710BU():is8192FUFamily()?start8192FU():family_==RTW_WIFI_RTL8192DU?start8192DU():is88Family()?start88():is8812Family()?start8812():family_==RTW_WIFI_RTL8814AU?start8814():rtwn_init(&core_.sc_ic.ic_if);
+    int result=start88();
     if(result){
-        if(isLegacyRecoveryFamily()){failFamilyStart(result);if(result!=EAGAIN&&result!=EBUSY)core_.core_error=result;}
+        
         quiesce(false);return fromErrno(result);
     }
-    if(isLegacyRecoveryFamily())finishFamilyStart();
+    
     enabled_=radioReady_=true;
     /* Sequence completion is not a claim that the physical radio has been
      * validated; the stable register-result chain mask remains observable. */
@@ -1699,8 +1598,7 @@ void RTWUSBController::publishDiagnostics() {
     publish("RTWDiagUserRadioDisabled",userRadioDisabled_?1:0);
     publish("RTWDiagStopping",stopping_?1:0);
     publish("RTWDiagClosing",closing_?1:0);
-    if(family_==RTW_WIFI_RTL8814AU)publish8814RecoveryDiagnostics();
-    else publishFamilyRecoveryDiagnostics();
+    publishFamilyRecoveryDiagnostics();
     publishRateControlDiagnostics();
     /* No backend currently caches a complete, association-fresh effective
      * TX PHY tuple (rate, bandwidth and GI). Negotiated capability and RX MCS
@@ -2047,12 +1945,8 @@ IOReturn RTWUSBController::handleControl(ControlCall*call) {
      * Faulted/stopped radios still reach their normal recovery path below. */
     if(call->selector==RTW_CONTROL_SCAN&&running_&&!stopping_&&!core_.core_error&&
        core_.sc_ic.ic_state>=IEEE80211_S_AUTH)return kIOReturnBusy;
-    if(family_==RTW_WIFI_RTL8814AU&&
-       (call->selector==RTW_CONTROL_SCAN||call->selector==RTW_CONTROL_JOIN)){
-        const int recovery=recover8814ForControl();if(recovery)return fromErrno(recovery);
-    }
-    if(family_!=RTW_WIFI_RTL8814AU&&
-       (call->selector==RTW_CONTROL_SCAN||call->selector==RTW_CONTROL_JOIN)){
+    
+    if((call->selector==RTW_CONTROL_SCAN||call->selector==RTW_CONTROL_JOIN)){
         const int recovery=recoverFamilyForControl();if(recovery)return fromErrno(recovery);
     }
     if(core_.core_error)return kIOReturnNotReady;
@@ -2397,8 +2291,7 @@ extern "C" int rtw_radio_rx_hook_deliver(void *mbuf) {
 bool RTWUSBController::radioABIAdmits() const {
     /* Only dual-band station backends: AWDL lives on the 5 GHz social
      * channels, so a 2.4-only adapter must not be adopted by the layer. */
-    return profile_ != nullptr &&
-        (is88Family() || is8812Family() || family_ == RTW_WIFI_RTL8814AU);
+    return profile_ != nullptr;
 }
 
 IOReturn RTWUSBController::dispatchRadioABI(const char *fn, void *p1, void *p2) {
@@ -2570,7 +2463,7 @@ void RTWUSBController::radioABIEntry(RadioABICall *call) {
  * station88Hardware re-clears it while the port is on. Register state is
  * lost with the backend; start88 re-applies it. */
 IOReturn RTWUSBController::radioAwdlPort(const uint8_t *mac) {
-    if (!is88Family()) return kIOReturnUnsupported;
+    
     if (mac) {
         memcpy(radioAwdlPortMac_, mac, 6);
         radioAwdlPort_ = true;
