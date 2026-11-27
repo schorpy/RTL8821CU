@@ -903,24 +903,7 @@ void RTWUSBController::handleTxReport(const uint8_t*bytes,size_t length) {
     /* The C2H sequence is not a per-MPDU tag. Repeated values are legal
      * feedback candidates, bounded by this epoch's pending SPE requests. */
     
-    static const uint8_t values[12]={2,4,11,22,12,18,24,36,48,72,96,108};
-    bool negotiated=false;
     
-    if(report.final_rate<12 && node->ni_rates.rs_nrates<=nitems(node->ni_rates.rs_rates))
-        for(unsigned i=0;i<node->ni_rates.rs_nrates;i++)
-            if((node->ni_rates.rs_rates[i]&IEEE80211_RATE_VAL)==values[report.final_rate])negotiated=true;
-    if(!negotiated){++r.invalid;return;}
-    r.seenSequence=true;r.lastSequence=report.event_sequence;r.finalRate=report.final_rate;
-    --r.pendingReports;++r.reports;
-    bool failed=!packetOK||report.lifetime_expired||report.retry_over;
-    if(failed)++r.failures;
-    /* Count RF report outcomes, never USB completions. A failed packet with
-     * zero retries is still a failed AMRR sample, not a clean success. */
-    if(report.retries||failed)++r.retried;
-    {
-        if(r.node.amn_txcnt<~0U)++r.node.amn_txcnt;
-        if((report.retries||failed)&&r.node.amn_retrycnt<~0U)++r.node.amn_retrycnt;
-    }
 }
 void RTWUSBController::chooseRateControl() {
     auto&r=rateControl_;auto*node=core_.sc_ic.ic_bss;
@@ -979,167 +962,7 @@ int RTWUSBController::sendFrame(mbuf_t packet,ieee80211_node*node) {
     
     return send88Frame(packet,node);
     
-    if(!packet)return EINVAL;
-    if(!running_||stopping_||!present_||usbError_!=kIOReturnSuccess||!node){mbuf_freem(packet);return ENETDOWN;}
     
-    ieee80211_frame header{};size_t length=mbuf_pkthdr_len(packet);
-    if(length<sizeof(header)||length>4096||mbuf_copydata(packet,0,sizeof(header),&header)){mbuf_freem(packet);return EINVAL;}
-    auto&ic=core_.sc_ic;
-    const bool data=(header.i_fc[0]&IEEE80211_FC0_TYPE_MASK)==IEEE80211_FC0_TYPE_DATA;
-    const bool multicast=(header.i_addr1[0]&1)!=0;
-    const bool qos=data&&(header.i_fc[0]&IEEE80211_FC0_SUBTYPE_QOS);
-    if(qos){mbuf_freem(packet);return EINVAL;}
-    const size_t headerLength=qos?sizeof(header)+2:sizeof(header);
-    uint8_t qosBytes[2]{},llc[8]{};
-    if((header.i_fc[1]&IEEE80211_FC1_DIR_MASK)==IEEE80211_FC1_DIR_DSTODS ||
-       length<headerLength || (qos&&mbuf_copydata(packet,sizeof(header),2,qosBytes))){mbuf_freem(packet);return EINVAL;}
-    const unsigned tid=qos?(qosBytes[0]&IEEE80211_QOS_TID):0;
-    if(tid>7){mbuf_freem(packet);return EINVAL;}
-    /* Inspect SNAP before CCMP encryption, including protected group rekeys. */
-    const bool eapol=data&&length>=headerLength+sizeof(llc)&&
-        !mbuf_copydata(packet,headerLength,sizeof(llc),llc)&&
-        llc[0]==0xaa&&llc[1]==0xaa&&llc[2]==3&&llc[3]==0&&llc[4]==0&&llc[5]==0&&llc[6]==0x88&&llc[7]==0x8e;
-    if(header.i_fc[1]&IEEE80211_FC1_PROTECTED){
-        auto*key=ieee80211_get_txkey(&ic,&header,node);
-        if(!key||key->k_cipher!=IEEE80211_CIPHER_CCMP){mbuf_freem(packet);return EINVAL;}
-        packet=ieee80211_encrypt(&ic,packet,key);
-        if(!packet)return ENOBUFS;
-        length=mbuf_pkthdr_len(packet);
-    }
-    unsigned index=RTW_TRANSFER_SLOTS;
-    IOInterruptState lock=IOSimpleLockLockDisableInterrupt(completionLock_);
-    for(unsigned i=RXSlots;i<RTW_TRANSFER_SLOTS;i++)if(!(ledger_.pending&(1U<<i))){index=i;break;}
-    IOSimpleLockUnlockEnableInterrupt(completionLock_,lock);
-    if(index==RTW_TRANSFER_SLOTS||length>4096){mbuf_freem(packet);return ENOBUFS;}
-    const bool firmware=false;
-    const bool legacyHT=false;
-    const bool legacyFirmware=false;
-    const bool gen2=false;
-    const bool ac8814=false;
-    const bool acFirmware=false;
-    const size_t descriptorLength=(gen2||ac8814)?40U:32U;
-    unsigned ac=data?(qos?ieee80211_up_to_ac(&ic,tid):EDCA_AC_BE):EDCA_AC_VO;
-    unsigned pipeIndex=ac8814&&multicast?0:core_.ac2idx[ac];
-    if(pipeIndex>=endpoints_.num_bulk_out){mbuf_freem(packet);return EINVAL;}
-    static const uint8_t values[12]={2,4,11,22,12,18,24,36,48,72,96,108};
-    const bool band5g=ac8814&&node->ni_chan&&node->ni_chan!=IEEE80211_CHAN_ANYC&&(node->ni_chan->ic_flags&IEEE80211_CHAN_5GHZ)!=0;
-    uint8_t rate=band5g?4:0;uint8_t raid=band5g?7:8;
-    if(node->ni_rates.rs_nrates>nitems(node->ni_rates.rs_rates)){mbuf_freem(packet);return EINVAL;}
-    if(node->ni_rates.rs_nrates){
-        unsigned selected=node->ni_txrate<node->ni_rates.rs_nrates?node->ni_txrate:0;
-        if(!data||multicast||eapol){
-            selected=0;unsigned lowest=256;bool basic=false;
-            for(unsigned r=0;r<node->ni_rates.rs_nrates;r++){
-                const unsigned v=node->ni_rates.rs_rates[r]&IEEE80211_RATE_VAL;
-                const bool b=(node->ni_rates.rs_rates[r]&IEEE80211_RATE_BASIC)!=0;
-                if(band5g&&(v==2||v==4||v==11||v==22))continue;
-                if((b&&!basic)||(b==basic&&v<lowest)){selected=r;lowest=v;basic=b;}
-            }
-        }
-        const uint8_t value=node->ni_rates.rs_rates[selected]&IEEE80211_RATE_VAL;
-        bool found=false;for(uint8_t hw=0;hw<12;hw++)if(values[hw]==value){rate=hw;found=true;break;}
-        if(!found||(band5g&&rate<4)){mbuf_freem(packet);return EINVAL;}
-        uint16_t mask=0;for(unsigned r=0;r<node->ni_rates.rs_nrates;r++)for(unsigned hw=0;hw<12;hw++)
-            if((node->ni_rates.rs_rates[r]&IEEE80211_RATE_VAL)==values[hw])mask|=(uint16_t)(1U<<hw);
-        raid=(mask&0xff0U)?((mask&15U)?6:7):8;
-    }
-    rtw_92e_tx_options options{};
-    options.data=data&&!multicast;options.multicast=multicast;options.raid=firmware?core_.rate_config.raid:raid;
-    options.rate=firmware?core_.rate_config.initial_rate:rate;options.firmware_rate=firmware||legacyFirmware;
-    /* Gen2 DW5 describes each packet's width and primary subchannel.
-     * Legacy/EAPOL/management stay at 20MHz on an HT40 radio as well. */
-    if(gen2&&core_.channel_bw40){
-        const unsigned sco=ic.ic_bss?ic.ic_bss->ni_htop0&IEEE80211_HTOP0_SCO_MASK:0;
-        if(sco!=IEEE80211_HTOP0_SCO_SCA&&sco!=IEEE80211_HTOP0_SCO_SCB){mbuf_freem(packet);return EINVAL;}
-        options.channel_bw40=1;
-        options.primary_above=(sco==IEEE80211_HTOP0_SCO_SCB);
-    }
-    if(gen2&&firmware&&qos){
-        options.bw40=core_.rate_config.bw40;
-        options.short_gi=options.bw40?core_.rate_config.sgi40:core_.rate_config.sgi20;
-    }
-    if(!gen2)options.raid=raid==6?4:raid==7?5:6;
-    if(legacyHT) {
-        options.rate=legacyFirmware?core_.rate_config.initial_rate:legacyHostHTRate();
-        if(!(core_.rate_config.rate_mask&(1U<<options.rate))){mbuf_freem(packet);return EINVAL;}
-        if(options.rate>=12){options.raid=core_.rate_config.raid;options.short_gi=core_.rate_config.sgi20;}
-    }
-    /* Preserve header TID and its sequence, while honoring ACM queue downgrade. */
-    static const uint8_t queues[4]={0,2,5,7};
-    const unsigned nativeAC=(tid==1||tid==2)?EDCA_AC_BK:(tid==4||tid==5)?EDCA_AC_VI:tid>=6?EDCA_AC_VO:EDCA_AC_BE;
-    options.qsel=options.data?(qos&&ac==nativeAC?(uint8_t)tid:queues[ac]):0x12;
-    options.sequence=((uint16_t)header.i_seq[0]|(uint16_t)header.i_seq[1]<<8)>>4;
-    options.short_preamble=(ic.ic_flags&IEEE80211_F_SHPREAMBLE)&&options.rate>=1&&options.rate<=3&&!firmware;
-    if((firmware||(legacyHT&&options.rate>=12&&authorized()&&options.qsel==tid&&
-       !(ic.ic_tid_noack&(1U<<tid))&&!(header.i_fc[0]&IEEE80211_FC0_SUBTYPE_NODATA)&&
-       !(header.i_fc[1]&IEEE80211_FC1_MORE_FRAG)&&!(header.i_seq[0]&15U)&&
-       node->ni_tx_ba[tid].ba_winsize>=1&&node->ni_tx_ba[tid].ba_winsize<=IEEE80211_BA_MAX_WINSZ))&&qos&&(qosBytes[0]&IEEE80211_QOS_ACK_POLICY_MASK)==IEEE80211_QOS_ACK_POLICY_NORMAL&&
-       node->ni_tx_ba[tid].ba_state==IEEE80211_BA_AGREED){
-        options.ampdu=1;options.density=(node->ni_ampdu_param&IEEE80211_AMPDU_PARAM_SS)>>2;
-        options.max_agg=(uint8_t)MIN(16,node->ni_tx_ba[tid].ba_winsize);
-    }
-    size_t total=0;
-    if(rtw_tx_total_transfer_size_for_descriptor(descriptorLength,length,txMPS_[pipeIndex],&total)!=RTW_PACKETS_OK||total>TXCapacity){mbuf_freem(packet);return EINVAL;}
-    auto*t=&transfers_[index];auto*bytes=static_cast<uint8_t*>(t->memory->getBytesNoCopy());
-    bzero(bytes,total);
-    if(!ac8814&&!(gen2?rtw_92e_make_tx_descriptor_ex(length,&options,bytes):rtw_92c_make_tx_descriptor_ex(length,false,qos,&options,bytes))){mbuf_freem(packet);return EINVAL;}
-    unsigned protection=0;
-    if(options.data){
-        unsigned htprotection=node->ni_htop1&IEEE80211_HTOP1_PROT_MASK;
-        /* BA aggregation alone does not mandate RTS/CTS on each MPDU.
-         * Honor the RTS threshold, mixed HT protection and 20MHz-only
-         * stations when using HT40, as required by the AP operation IE. */
-        if(length+4>(unsigned)ic.ic_rtsthreshold||
-           ((firmware||legacyHT||(acFirmware&&acRateConfig_.ht))&&(htprotection==1||htprotection==3||
-              (htprotection==2&&core_.rate_config.bw40))))protection=1;
-        else if(ic.ic_flags&IEEE80211_F_USEPROT)protection=ic.ic_protmode==IEEE80211_PROT_CTSONLY?2:ic.ic_protmode==IEEE80211_PROT_RTSCTS?1:0;
-    }
-    bool requestReport=options.data&&!eapol&&!legacyFirmware&&authorized()&&ic.ic_state==IEEE80211_S_RUN&&
-        node==ic.ic_bss&&rateControl_.active&&rateTransportFresh_&&
-        IEEE80211_ADDR_EQ(rateControl_.bssid,node->ni_bssid)&&
-        (!firmware||((++rateControl_.htSampleCounter&31U)==0));
-    bool descriptorOK=false;
-    if(ac8814){
-        rtw_8814au_tx_options acOptions{};
-        acOptions.data=data;acOptions.multicast=multicast;acOptions.eapol=eapol;
-        acOptions.qsel=data?options.qsel:0x12;acOptions.rate=acFirmware?acRateConfig_.initial_rate:rate;
-        acOptions.firmware_rate=acFirmware;acOptions.sequence=options.sequence;
-        acOptions.short_gi=acFirmware&&acRateConfig_.ht&&acRateConfig_.sgi20;
-        acOptions.short_preamble=(ic.ic_flags&IEEE80211_F_SHPREAMBLE)&&acOptions.rate>=1&&acOptions.rate<=3;
-        /* Use RTS/CTS when protection is requested; this codec has no
-         * verified standalone CTS-to-self encoding. */
-        acOptions.protection=protection?1:0;
-        acOptions.qos=qos;
-        acOptions.ack_expected=qos&&(qosBytes[0]&IEEE80211_QOS_ACK_POLICY_MASK)==IEEE80211_QOS_ACK_POLICY_NORMAL&&
-            !(ic.ic_tid_noack&(1U<<tid));
-        acOptions.fragment=(header.i_fc[1]&IEEE80211_FC1_MORE_FRAG)||(header.i_seq[0]&0x0fU);
-        const auto&ba=node->ni_tx_ba[tid];
-        if(acFirmware&&acRateConfig_.ht&&authorized()&&qos&&!(header.i_fc[0]&IEEE80211_FC0_SUBTYPE_NODATA)&&
-           acOptions.ack_expected&&!acOptions.fragment&&
-           (node->ni_flags&IEEE80211_NODE_HT)&&acOptions.qsel==tid&&
-           ba.ba_state==IEEE80211_BA_AGREED&&ba.ba_winsize>=2&&ba.ba_winsize<=IEEE80211_BA_MAX_WINSZ){
-            acOptions.ampdu=1;acOptions.density=(node->ni_ampdu_param&IEEE80211_AMPDU_PARAM_SS)>>2;
-            /* Linux get_tx_ampdu_factor: DW3 counts pairs of MPDUs.
-             * Bound both the peer HT factor and the live receive window. */
-            const unsigned peerPairs=(4U<<(node->ni_ampdu_param&IEEE80211_AMPDU_PARAM_LE))-1U;
-            acOptions.max_agg=(uint8_t)MIN(16U,MIN(peerPairs,(unsigned)ba.ba_winsize/2U));
-        }
-        options.ampdu=acOptions.ampdu;
-        descriptorOK=rtw_8814au_make_tx_descriptor(length,&acOptions,acFirmware?&acRateConfig_:nullptr,bytes);
-        requestReport=false;
-        /* Thermal tracking retains the effective rate from accepted C2H. */
-    }else if(gen2)descriptorOK=rtw_92e_tx_protection(protection,bytes)&&rtw_92e_tx_report_request(requestReport?1:0,bytes);
-    else descriptorOK=rtw_92c_tx_protection(protection,bytes)&&rtw_92c_tx_report_request(false,requestReport?1:0,bytes);
-    if(!descriptorOK||mbuf_copydata(packet,0,length,bytes+descriptorLength)){mbuf_freem(packet);return EINVAL;}
-    mbuf_freem(packet);
-    int error=submit(index,txPipes_[pipeIndex],(uint32_t)total);
-    if(!error){
-        if(requestReport){++rateControl_.requests;++rateControl_.pendingReports;rateControl_.requestedSinceReset=true;}
-        if(firmware||(legacyHT&&options.rate>=12)||(acFirmware&&acRateConfig_.ht))++txHTPackets_;
-        if(options.ampdu){++txAMPDUPackets_;auto&ba=node->ni_tx_ba[tid];if(ba.ba_timeout_val)timeout_add_usec(&ba.ba_to,ba.ba_timeout_val);}
-        ieee80211_release_node(&ic,node);
-    }
-    return error;
 }
 void RTWUSBController::updateFirmwareRSSI(const rtw_rx_packet&p,int dbm,unsigned percent) {
     const auto*n=core_.sc_ic.ic_bss;
@@ -1331,29 +1154,7 @@ void RTWUSBController::calibAction(OSObject*o,IOTimerEventSource*) {
     }
     
     
-    auto&d=s->calibDiag_;
-    d.calls++;
-    d.lastStartMS=nowMS();
-    d.lastH2CPolls=d.lastH2CReadMS=0;
-    d.thermalBefore=(uint32_t)s->core_.thcal_lctemp;
-    d.thermalState=(uint32_t)s->core_.thcal_state;
-    d.active=true;
-    rtwn_calib(&s->core_);
-    s->chooseRateControl();
-    d.active=false;
-    d.lastMS=nowMS()-d.lastStartMS;
-    if(d.lastMS>d.maxMS)d.maxMS=d.lastMS;
-    if(d.lastH2CPolls>d.maxH2CPolls)d.maxH2CPolls=d.lastH2CPolls;
-    if(d.lastH2CReadMS>d.maxH2CReadMS)d.maxH2CReadMS=d.lastH2CReadMS;
-    d.thermalAfter=(uint32_t)s->core_.thcal_lctemp;
-    if(d.thermalBefore!=d.thermalAfter){
-        d.thermalChanges++;
-        /* A zero baseline is only initialized. A changed nonzero baseline
-         * is recorded after rtwn_temp_calib runs both IQ and LC. */
-        if(d.thermalBefore)d.thermalIQs++;
-    }
-    d.generation++;
-    if(rtwn_io_error(&s->core_))s->quiesce(false);
+    
 }
 uint64_t RTWUSBController::nowMS() {
     uint64_t absolute=0,nanoseconds=0;clock_get_uptime(&absolute);
@@ -2199,7 +2000,6 @@ void RTWUSBController::releasePlatform() {
     // Remove it while this controller still holds its WorkLoop reference.
     release88Storage();
     if(loop_){loop_->release();loop_=nullptr;}
-    if(acPHYStorage_){IOFree(acPHYStorage_,acPHYSize_);acPHYStorage_=nullptr;acPHYSize_=0;acCore_.phy=nullptr;}
     if(runtimeLease_){runtimeLease_=false;RTWNet80211Release();}
 }
 void RTWUSBController::stop(IOService*provider) {

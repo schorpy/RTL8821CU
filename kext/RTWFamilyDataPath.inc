@@ -36,24 +36,5 @@ rtw_packet_error RTWUSBController::decodeUSBFrame(rtw_rx_iterator*it,
     
     
     
-    return RTW_PACKETS_BAD_ARGUMENT;
-    rtw_92c_rx_frame old{};
-    auto result=rtw_92c_rx_next(it,false,&old);
-    if(result!=RTW_PACKETS_OK)return result;
-    /* Normalize gen1's separate HT indicator into the common HW-rate range;
-     * live HT20/chain admission is checked after structural aggregate QA. */
-    out->payload=old.packet;
-    if(old.ht&&!old.report_type)out->payload.rate_index=(uint8_t)(12U+old.packet.rate_index);out->report_is_c2h=old.report_type!=0;
-    out->security_code=old.security_code;out->sw_decrypt_required=old.sw_decrypt_required;
-    *reportType=old.report_type;return RTW_PACKETS_OK;
-}
-bool RTWUSBController::uses8814FirmwareRate() const {
-    return false;
-}
-void RTWUSBController::handle8814C2H(const uint8_t*bytes,size_t length) {
-    rtw_8814au_c2h_event event{};
-    auto result=rtw_8814au_parse_c2h(bytes,length,acRateReady_?&acRateConfig_:nullptr,&event);
-    if(result==RTW_8814AU_C2H_MALFORMED){++rateControl_.invalid;return;}
-    if(result==RTW_8814AU_C2H_IGNORED){++rateControl_.ignored;return;}
     
 }

@@ -78,7 +78,7 @@ int RTWUSBController::pauseDFSStationTX() {
     
     return r88Write(this,0x522,1,0xff);
     
-    return writeRegister(0x522,1,0xff);
+    
 }
 void RTWUSBController::observeDFSFrame(const uint8_t*frame,size_t length,unsigned physicalChannel) {
     auto&ic=core_.sc_ic;

@@ -56,7 +56,7 @@ bool RTWUSBController::validateFamilyRecoveryBoard() const {
     
     
     
-    return false;
+    
 }
 int RTWUSBController::reidentifyFamilyRecovery() {
     if(!familyRecoveryDrained()||!matchesFamilyRecoveryIdentity())return ENODEV;

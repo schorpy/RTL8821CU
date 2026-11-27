@@ -1,11 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "rtw/FamilyBackend.h"
 #include "rtw/RTL8192CDataPath.h"
-#include "rtw/RTL8192DUDataPath.h"
-#include "rtw/RTL8710BUDataPath.h"
-#include "rtw/RTL8192EU.h"
-#include "rtw/RTL8814AUDataPath.h"
-#include "rtw/RTL8812AUDataPath.h"
 #include "rtw/FamilyRX24.h"
 #include <string.h>
 
@@ -33,49 +28,9 @@ static int ranges_overlap(const void *out, size_t out_len,
  * A verified USB identity still requires the typed backend's ROM, firmware,
  * endpoint and operating-profile checks. Unsupported HALs are never aliased. */
 static const rtw_family_backend backends[] = {
-    {RTW_WIFI_RTL8192CU, "FreeBSD rtwn / Linux rtl8xxxu",
-     "Hardware validation per board revision", STATION | FW_HEADER | CHANNEL_MODEL,
-     RTW_BACKEND_RX_LEGACY_CU, 2},
-    {RTW_WIFI_RTL8188EU, "FreeBSD rtwn / Linux rtl8xxxu",
-     "Hardware validation per board revision", STATION | FW_HEADER | CHANNEL_MODEL,
-     RTW_BACKEND_RX_LEGACY_88EU, 1},
-    {RTW_WIFI_RTL8192EU, "Linux rtl8xxxu / Realtek RTL8192EU",
-     "Hardware validation per board revision", STATION | FW_HEADER | CHANNEL_MODEL,
-     RTW_BACKEND_RX_8192EU, 2},
-    {RTW_WIFI_RTL8192DU, "Linux rtlwifi rtl8192du",
-     "Physical WPA2/IP/traffic validation per board revision",
-     STATION | FW_HEADER | CHANNEL_MODEL | RTW_BACKEND_CAP_OFFLINE_MGMT, RTW_BACKEND_RX_8192DU, 2},
-    {RTW_WIFI_RTL8192FU, "Linux rtl8xxxu",
-     "Physical WPA2/IP/traffic validation per board revision",
-     STATION | FW_HEADER | CHANNEL_MODEL, RTW_BACKEND_RX_RTL8XXXU, 2},
-    {RTW_WIFI_RTL8710BU, "Linux rtl8xxxu",
-     "Physical WPA2/IP/traffic validation per board revision",
-     STATION | FW_HEADER | CHANNEL_MODEL, RTW_BACKEND_RX_8710BU, 1},
-    {RTW_WIFI_RTL8723BU, "Linux rtl8xxxu",
-     "Physical WPA2/IP/traffic validation per board revision",
-     STATION | FW_HEADER | CHANNEL_MODEL, RTW_BACKEND_RX_RTL8XXXU, 1},
-    {RTW_WIFI_RTL8812AU, "FreeBSD rtwn r12a / Linux rtw88",
-     "Physical WPA2/IP/traffic validation per board revision",
-     STATION | RTW_BACKEND_CAP_RADIO_DIAGNOSTICS | CHANNEL_MODEL | RTW_BACKEND_CAP_OFFLINE_MGMT, RTW_BACKEND_RX_8812AU, 2},
-    {RTW_WIFI_RTL8814AU, "Linux rtw88 RTL8814AU",
-     "Hardware validation per board revision", STATION |
-     RTW_BACKEND_CAP_RADIO_DIAGNOSTICS | CHANNEL_MODEL |
-     RTW_BACKEND_CAP_OFFLINE_MGMT, RTW_BACKEND_RX_8814AU, 2},
-    {RTW_WIFI_RTL8814BU, "Dedicated RTL8814B USB HAL and PHY; station disabled",
-     "Qualified NIC firmware/protocol, station integration and physical validation",
-     USB_ONLY, RTW_BACKEND_RX_NONE, 0},
-    {RTW_WIFI_RTL8821AU, "FreeBSD rtwn r12a / Linux rtw88",
-     "Physical WPA2/IP/traffic validation per board revision",
-     STATION | RTW_BACKEND_CAP_RADIO_DIAGNOSTICS | CHANNEL_MODEL | RTW_BACKEND_CAP_OFFLINE_MGMT, RTW_BACKEND_RX_8812AU, 1},
     {RTW_WIFI_RTL8821CU, "Linux rtw88 USB",
      "Physical WPA2/IP/traffic validation per board revision",
-     STATION | CHANNEL_MODEL | RTW_BACKEND_CAP_OFFLINE_MGMT, RTW_BACKEND_RX_RTW88, 1},
-    {RTW_WIFI_RTL8822BU, "Linux rtw88 USB",
-     "Physical WPA2/IP/traffic validation per board revision",
-     STATION | CHANNEL_MODEL | RTW_BACKEND_CAP_OFFLINE_MGMT, RTW_BACKEND_RX_RTW88, 2},
-    {RTW_WIFI_RTL8822CU, "Linux rtw88 USB",
-     "Physical WPA2/IP/traffic validation per board revision",
-     STATION | CHANNEL_MODEL | RTW_BACKEND_CAP_OFFLINE_MGMT, RTW_BACKEND_RX_RTW88, 2}
+     STATION | CHANNEL_MODEL | RTW_BACKEND_CAP_OFFLINE_MGMT, RTW_BACKEND_RX_RTW88, 1}
 };
 
 size_t rtw_backend_family_count(void) {
@@ -184,11 +139,7 @@ rtw_backend_rx_status rtw_backend_rx_preflight(
     rtw_backend_rx_report *out) {
     const rtw_family_backend *backend = rtw_backend_for_family(family);
     rtw_backend_rx_report next;
-    rtw_rx_iterator generic;
-    rtw_r12au_rx_iterator jaguar;
     rtw_rx24_iterator rx24;
-    rtw_r10bu_rx_iterator bu;
-    unsigned is_jaguar, is_rx24;
     if (out && ranges_overlap(out, sizeof(*out), transfer, length))
         return RTW_BACKEND_RX_INVALID_INPUT;
     if (out) memset(out, 0, sizeof(*out));
@@ -198,21 +149,10 @@ rtw_backend_rx_status rtw_backend_rx_preflight(
         backend->rx_codec == RTW_BACKEND_RX_NONE)
         return RTW_BACKEND_RX_UNAVAILABLE;
     memset(&next, 0, sizeof(next));
-    rtw_rx_iterator_init(&generic, transfer, length);
-    memset(&bu,0,sizeof(bu));bu.buffer=transfer;bu.length=length;
-    memset(&jaguar, 0, sizeof(jaguar));
-    jaguar.buffer = transfer;
-    jaguar.length = length;
-    is_jaguar = backend->rx_codec == RTW_BACKEND_RX_8812AU;
-    is_rx24 = backend->rx_codec == RTW_BACKEND_RX_RTW88 ||
-              backend->rx_codec == RTW_BACKEND_RX_RTL8XXXU;
     rtw_rx24_iterator_init(&rx24, transfer, length);
 
-    while (is_rx24 ? rx24.cursor < rx24.length :
-           (is_jaguar ? jaguar.cursor < jaguar.length :
-                        generic.cursor < generic.length)) {
-        size_t before = is_rx24 ? rx24.cursor :
-                        (is_jaguar ? jaguar.cursor : generic.cursor);
+    while (rx24.cursor < rx24.length) {
+        size_t before = rx24.cursor;
         unsigned firmware_event = 0U, crc = 0U, icv = 0U;
         int frame = 0, end = 0;
         if (next.frames == 64U) {
@@ -220,71 +160,6 @@ rtw_backend_rx_status rtw_backend_rx_preflight(
             return RTW_BACKEND_RX_MALFORMED;
         }
         switch (backend->rx_codec) {
-        case RTW_BACKEND_RX_LEGACY_CU:
-        case RTW_BACKEND_RX_LEGACY_88EU: {
-            rtw_92c_rx_frame pkt;
-            rtw_packet_error e = rtw_92c_rx_next(&generic,
-                backend->rx_codec == RTW_BACKEND_RX_LEGACY_88EU, &pkt);
-            frame = e == RTW_PACKETS_OK; end = e == RTW_PACKETS_DONE;
-            if (frame) {
-                firmware_event = pkt.report_type != 0U;
-                crc = pkt.packet.crc_error; icv = pkt.packet.icv_error;
-            }
-            break;
-        }
-        case RTW_BACKEND_RX_8710BU: {
-            rtw_r10bu_rx_frame pkt;
-            rtw_r10bu_result e=rtw_r10bu_rx_next(&bu,backend->rx_chains,&pkt);
-            frame=e==RTW_R10BU_FRAME;end=e==RTW_R10BU_END;
-            if(frame) {
-                firmware_event=pkt.is_c2h;
-                crc=pkt.crc_error;icv=pkt.icv_error;
-                generic.cursor=bu.cursor;
-            }
-            break;
-        }
-        case RTW_BACKEND_RX_8192DU: {
-            rtw_92du_rx_frame pkt;
-            rtw_packet_error e=rtw_92du_parse_rx(transfer,length,&pkt);
-            frame=e==RTW_PACKETS_OK;
-            if(frame) {
-                crc=pkt.packet.crc_error || !pkt.fcs_valid;
-                icv=pkt.packet.icv_error;
-                generic.cursor=length; // DU is a single USB MPDU, including FCS.
-            }
-            break;
-        }
-        case RTW_BACKEND_RX_8192EU: {
-            rtw_8192eu_rx_frame pkt;
-            rtw_packet_error e = rtw_8192eu_rx_next(&generic, &pkt);
-            frame = e == RTW_PACKETS_OK; end = e == RTW_PACKETS_DONE;
-            if (frame) {
-                firmware_event = pkt.report_is_c2h != 0U;
-                crc = pkt.payload.crc_error; icv = pkt.payload.icv_error;
-            }
-            break;
-        }
-        case RTW_BACKEND_RX_8814AU: {
-            rtw_8814au_rx_frame pkt;
-            rtw_packet_error e = rtw_8814au_rx_next(&generic, &pkt);
-            frame = e == RTW_PACKETS_OK; end = e == RTW_PACKETS_DONE;
-            if (frame) {
-                firmware_event = pkt.is_c2h != 0U;
-                crc = pkt.packet.crc_error; icv = pkt.packet.icv_error;
-            }
-            break;
-        }
-        case RTW_BACKEND_RX_8812AU: {
-            rtw_r12au_rx_frame pkt;
-            rtw_r12au_result e = rtw_r12au_rx_next(&jaguar,
-                backend->rx_chains, &pkt);
-            frame = e == RTW_R12AU_FRAME; end = e == RTW_R12AU_END;
-            if (frame) {
-                firmware_event = pkt.is_c2h != 0U;
-                crc = pkt.crc_error; icv = pkt.icv_error;
-            }
-            break;
-        }
         case RTW_BACKEND_RX_RTW88:
         case RTW_BACKEND_RX_RTL8XXXU: {
             rtw_rx24_frame pkt;
@@ -300,8 +175,7 @@ rtw_backend_rx_status rtw_backend_rx_preflight(
             return RTW_BACKEND_RX_UNAVAILABLE;
         }
         if (end) break;
-        if (!frame || (is_rx24 ? rx24.cursor :
-            (is_jaguar ? jaguar.cursor : generic.cursor)) <= before) {
+        if (!frame || rx24.cursor <= before) {
             out->error_offset = before;
             return RTW_BACKEND_RX_MALFORMED;
         }

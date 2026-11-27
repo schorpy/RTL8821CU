@@ -26,18 +26,6 @@
 #include "rtw/USBWiFiFirmware.h"
 #include "rtw/RTL8192CDataPath.h"
 #include "rtw/RTL8192EU.h"
-#include "rtw/RTL8814AU.h"
-#include "rtw/RTL8814AUPHY.h"
-#include "rtw/RTL8814AUDataPath.h"
-#include "rtw/RTL8814AUStation.h"
-#include "rtw/RTL8812AURuntime.h"
-#include "rtw/RTL8821AUCoex.h"
-#include "rtw/RTL8192FU.h"
-#include "rtw/RTL8710BU.h"
-#include "rtw/RTL8723BUDataPath.h"
-#include "rtw/RTL8192DUStation.h"
-#include "rtw/RTL8192DUUSB.h"
-#include "rtw/RTL8192DUDataPath.h"
 #include "rtw/RTW88PHYOperating.h"
 #include "rtw/RTW88Coex.h"
 #include "rtw/RTW88Station.h"
@@ -148,12 +136,6 @@ private:
     const rtw_usb_wifi_profile *profile_ = nullptr;
     rtw_wifi_family family_ = RTW_WIFI_UNKNOWN;
 #include "RTW88BackendMembers.inc"
-    rtw_8814au acCore_{};
-    void *acPHYStorage_ = nullptr;
-    size_t acPHYSize_ = 0;
-    rtw_8814au_rate_config acRateConfig_{};
-    bool acMediaConnected_ = false, acRateReady_ = false;
-    uint8_t acRSSI_ = 0, acChannel_ = 0;
 #include "RTWFamilyRecoveryMembers.inc"
     device device_{};
     IOEthernetInterface *netif_ = nullptr;
@@ -301,19 +283,6 @@ private:
     static int stateTransition(ieee80211com *, ieee80211_state, int);
     static int scanComplete(ieee80211com *);
     void observeScanTransition(ieee80211_state,ieee80211_state,unsigned,int);
-    static int acRead(void *, uint16_t, unsigned, uint32_t *);
-    static int acWrite(void *, uint16_t, unsigned, uint32_t);
-    static int acBulk(void *, uint8_t, const uint8_t *, size_t);
-    rtw_8814au_speed acSpeed() const;
-    int attach8814(), start8814(), set8814Channel(uint8_t), tick8814();
-    void stop8814();
-    int state8814(ieee80211com *, ieee80211_state, int);
-    static void update8814EDCA(ieee80211com *);
-    static void watchdog8814(_ifnet *), initTask8814(void *);
-    static int ioctl8814(_ifnet *, u_long, caddr_t);
-    rtw_8814au_station_params station8814Params() const;
-    bool uses8814FirmwareRate() const;
-    void handle8814C2H(const uint8_t *, size_t);
 
     bool discoverUSB();
     void reportStartStage(const char *, IOReturn = kIOReturnSuccess);
