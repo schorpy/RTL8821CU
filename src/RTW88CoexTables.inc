@@ -183,7 +183,6 @@ static const struct rtw_chip_info cx_chip_8821c={.ops=&cx_ops_8821c,.id=RTW_CHIP
 	.bt_afh_span_bw40 = 0x36,
 	.afh_5g_num = ARRAY_SIZE(afh_5g_8821c),
 	.afh_5g = afh_5g_8821c,
-
 };
 
 static const u8 wl_rssi_step_8822b[] = {60, 50, 44, 30};
@@ -388,7 +387,6 @@ static const struct rtw_chip_info cx_chip_8822b={.ops=&cx_ops_8822b,.id=RTW_CHIP
 	.bt_afh_span_bw40 = 0x36,
 	.afh_5g_num = ARRAY_SIZE(afh_5g_8822b),
 	.afh_5g = afh_5g_8822b,
-
 };
 
 static const u8 wl_rssi_step_8822c[] = {60, 50, 44, 30};
@@ -575,5 +573,4 @@ static const struct rtw_chip_info cx_chip_8822c={.ops=&cx_ops_8822c,.id=RTW_CHIP
 	.bt_afh_span_bw40 = 0x36,
 	.afh_5g_num = ARRAY_SIZE(afh_5g_8822c),
 	.afh_5g = afh_5g_8822c,
-
 };

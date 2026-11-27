@@ -19,7 +19,6 @@ bool RTWUSBController::familyRecoveryDrained() const {
     IOSimpleLockUnlockEnableInterrupt(completionLock_,lock);return drained;
 }
 int RTWUSBController::captureFamilyRecoveryIdentity() {
-    
     const auto*b=rtw_backend_for_family(family_);
     if(!b||!(b->capabilities&RTW_BACKEND_CAP_KEXT_STATION)||!profile_||
        profile_->family!=family_||!read88IdentityDescriptor(&recoveryDescriptor_))return ENODEV;
@@ -52,11 +51,6 @@ bool RTWUSBController::validateFamilyRecoveryBoard() const {
         board.sys_cfg=recovery88Board_.sys_cfg;board.power_control=recovery88Board_.power_control;
         return !memcmp(&board,&recovery88Board_,sizeof(board));
     }
-    
-    
-    
-    
-    
 }
 int RTWUSBController::reidentifyFamilyRecovery() {
     if(!familyRecoveryDrained()||!matchesFamilyRecoveryIdentity())return ENODEV;
@@ -72,7 +66,6 @@ int RTWUSBController::reidentifyFamilyRecovery() {
     return error;
 }
 int RTWUSBController::beginFamilyStart() {
-    
     if(familyIdentitySaved_&&(!matchesFamilyRecoveryIdentity()||!validateFamilyRecoveryBoard()))return ENODEV;
     const int error=familyRecovery_.begin(core_.core_error,familyRecoveryAvailable(),familyRecoveryDrained());
     return error;
@@ -96,7 +89,6 @@ void RTWUSBController::recordFamilyCleanup(int error) {
     if(error&&!core_.core_error)core_.core_error=error;
 }
 int RTWUSBController::recoverFamilyForControl() {
-    
     return familyRecovery_.recover(core_.core_error,[&]{return familyRecoveryAvailable();},
         [&]{return matchesFamilyRecoveryIdentity();},[&]{quiesce(false);},
         [&]{return familyRecoveryDrained();},[&]{return reidentifyFamilyRecovery();},[&]{core_.core_error=0;});
@@ -108,7 +100,6 @@ void RTWUSBController::finishFamilyStopAfterDrain() {
     stop88();
 }
 void RTWUSBController::publishFamilyRecoveryDiagnostics() {
-    
     const auto&d=familyRecovery_.diag;
     publishDiagnosticCounter("RTWDiagFamilyRecoveryStage",d.stage);publishDiagnosticCounter("RTWDiagFamilyRecoveryResult",d.result);
     publishDiagnosticCounter("RTWDiagFamilyRecoveryFailure",d.failure);publishDiagnosticCounter("RTWDiagFamilyRecoveryFirstFailure",d.firstFailure);

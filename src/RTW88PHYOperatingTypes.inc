@@ -1392,8 +1392,6 @@ struct rtw_txpwr_idx {
 	struct rtw_5g_txpwr_idx pwr_idx_5g;
 } __packed;
 
-
-
 struct rtw_backup_info {
 	u8 len;
 	u32 reg;

@@ -862,7 +862,6 @@ void RTWUSBController::resetRateControl() {
     r.hostHTCount=r.hostHTIndex=0;memset(r.hostHTRates,0,sizeof(r.hostHTRates));
     
     if(node){
-        
         IEEE80211_ADDR_COPY(r.bssid,node->ni_bssid);
         r.active=false;
     }
@@ -876,8 +875,6 @@ void RTWUSBController::handleTxReport(const uint8_t*bytes,size_t length) {
     {++r.ignored;return;}
     /* The C2H sequence is not a per-MPDU tag. Repeated values are legal
      * feedback candidates, bounded by this epoch's pending SPE requests. */
-    
-    
 }
 void RTWUSBController::chooseRateControl() {
     auto&r=rateControl_;auto*node=core_.sc_ic.ic_bss;
@@ -930,13 +927,8 @@ void RTWUSBController::publishRateControlDiagnostics() {
 }
 int RTWUSBController::sendFrame(mbuf_t packet,ieee80211_node*node) {
     if(!dfsFrameAllowed(packet,node)){if(packet)mbuf_freem(packet);return EACCES;}
-    
-    
-    
-    
+
     return send88Frame(packet,node);
-    
-    
 }
 void RTWUSBController::updateFirmwareRSSI(const rtw_rx_packet&p,int dbm,unsigned percent) {
     const auto*n=core_.sc_ic.ic_bss;
@@ -1117,18 +1109,12 @@ void RTWUSBController::calibAction(OSObject*o,IOTimerEventSource*) {
     if(s->dfsTXBlocked())return;
     if(!s->running_||s->stopping_)return;
     if(s->rxRecovery_.pending){s->calibTimer_->setTimeoutMS(100);return;}
-    
-    
-    
-    
+
     {
         int e=s->tick88();
         if(e){s->core_.core_error=e;s->quiesce(false);}else s->calibTimer_->setTimeoutMS(2000);
         return;
     }
-    
-    
-    
 }
 uint64_t RTWUSBController::nowMS() {
     uint64_t absolute=0,nanoseconds=0;clock_get_uptime(&absolute);
@@ -1296,7 +1282,6 @@ IOReturn RTWUSBController::enableStation() {
     core_.sc_ic.ic_if.if_flags|=IFF_UP;
     int result=start88();
     if(result){
-        
         quiesce(false);return fromErrno(result);
     }
     
@@ -2218,7 +2203,6 @@ void RTWUSBController::radioABIEntry(RadioABICall *call) {
  * station88Hardware re-clears it while the port is on. Register state is
  * lost with the backend; start88 re-applies it. */
 IOReturn RTWUSBController::radioAwdlPort(const uint8_t *mac) {
-    
     if (mac) {
         memcpy(radioAwdlPortMac_, mac, 6);
         radioAwdlPort_ = true;

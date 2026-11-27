@@ -132,5 +132,4 @@ const char* toString(BeaconError error) noexcept {
     }
     return "unknown error";
 }
-
 } // namespace rtw

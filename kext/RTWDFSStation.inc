@@ -74,11 +74,8 @@ bool RTWUSBController::dfsFrameAllowed(mbuf_t packet,ieee80211_node*node) const 
 int RTWUSBController::pauseDFSStationTX() {
     /* Linux REG_TXPAUSE covers every TX queue. Use each family's typed bus,
      * never cast between chip contexts or stop merely host Ethernet output. */
-    
-    
+
     return r88Write(this,0x522,1,0xff);
-    
-    
 }
 void RTWUSBController::observeDFSFrame(const uint8_t*frame,size_t length,unsigned physicalChannel) {
     auto&ic=core_.sc_ic;

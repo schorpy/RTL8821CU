@@ -1,7 +1,6 @@
 #include "rtw/LinkState.hpp"
 
 namespace rtw {
-
 bool LinkState::dispatch(LinkEvent event) noexcept {
     if (event == LinkEvent::USBDisconnected) {
         phase_ = LinkPhase::Detached;
@@ -58,5 +57,4 @@ const char* toString(LinkPhase phase) noexcept {
     }
     return "unknown";
 }
-
 } // namespace rtw

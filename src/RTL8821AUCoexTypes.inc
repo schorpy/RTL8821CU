@@ -6,7 +6,6 @@
 /* Copyright(c) 2018-2019  Realtek Corporation
  */
 
-
 #define COEX_CCK_2	0x1
 #define COEX_RESP_ACK_BY_WL_FW	0x1
 #define COEX_REQUEST_TIMEOUT	msecs_to_jiffies(10)
@@ -557,9 +556,6 @@ struct rtw_coex_stat {
 };
 
 struct rtw_coex {
-
-
-
 	bool under_5g;
 	bool stop_dm;
 	bool freeze;
@@ -579,6 +575,5 @@ struct rtw_coex {
 	struct delayed_work wl_connecting_work;
 	struct delayed_work bt_multi_link_remain_work;
 	struct delayed_work wl_ccklock_work;
-
 };
 

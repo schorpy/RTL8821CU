@@ -135,8 +135,6 @@
 #define RF18_BW_40M		(BIT(11))
 #define RF18_BW_80M		(BIT(10))
 
-
-
 enum rtw8821ce_rf_set {
 	SWITCH_TO_BTG,
 	SWITCH_TO_WLG,

@@ -28,13 +28,6 @@ rtw_packet_error RTWUSBController::decodeUSBFrame(rtw_rx_iterator*it,
     if(out)memset(out,0,sizeof(*out));
     if(reportType)*reportType=0;
     if(!out||!reportType)return RTW_PACKETS_BAD_ARGUMENT;
-    
-    
-    
-    
+
     return decode88USBFrame(it,out,reportType);
-    
-    
-    
-    
 }

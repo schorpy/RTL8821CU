@@ -88,7 +88,6 @@ static void rtw_coex_wl_status_change_notify(struct rtw_dev *rtwdev, u32 type);
 static void rtw_coex_wl_status_check(struct rtw_dev *rtwdev);
 static void rtw_coex_query_bt_hid_list(struct rtw_dev *rtwdev);
 
-
 static inline bool rtw_coex_disabled(struct rtw_dev *rtwdev)
 {
 	struct rtw_coex *coex = &rtwdev->coex;

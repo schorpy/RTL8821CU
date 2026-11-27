@@ -66,5 +66,4 @@ FrameResult wifiToEthernet(const std::uint8_t* frame, std::size_t length,
     else result.bytes.resize(written);
     return result;
 }
-
 } // namespace rtw

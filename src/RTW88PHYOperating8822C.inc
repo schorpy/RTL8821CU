@@ -1287,7 +1287,6 @@ static bool rtw8822c_dac_cal_restore_wait_restore_impl(struct rtw_dev *rtwdev,
 
 		if (rtw_read32_mask(rtwdev, target_addr, 0xf) == 0x6)
 			return true;
-
 	} while (cnt++ < 100);
 
 	return false;
@@ -1994,7 +1993,6 @@ static u8 rtw8822c_dpk_dc_corr_check(struct rtw_dev *rtwdev, u8 path)
 		return 1;
 	else
 		return 0;
-
 }
 
 static u16 rtw8822c_dpk_dgain_read(struct rtw_dev *rtwdev, u8 path)
@@ -3675,7 +3673,6 @@ static void rtw8822c_txgapk_calculate_offset(struct rtw_dev *rtwdev, u8 path)
 
 		rtw8822c_txgapk_read_offset(rtwdev, path);
 		rtw_dbg(rtwdev, RTW_DBG_RFK, "=============================\n");
-
 	} else {
 		rtw_write32_mask(rtwdev,
 				 REG_SINGLE_TONE_SW, BIT_IRQ_TEST_MODE, 0x0);

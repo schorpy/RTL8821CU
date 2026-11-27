@@ -165,8 +165,6 @@ static const struct rtw8822b_rfe_info rtw8822b_rfe_info[] = {
 	[5] = IFEM_EXT_CCUT(ifem),
 };
 
-
-
 static const u32 rtw8822b_txscale_tbl[RTW_TXSCALE_SIZE];
 
 static const u8 low_band[15];

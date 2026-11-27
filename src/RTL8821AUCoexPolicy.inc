@@ -175,7 +175,6 @@ static void rtw_coex_wl_ccklock_action(struct rtw_dev *rtwdev)
 	if (coex->manual_control || coex->stop_dm)
 		return;
 
-
 	if (coex_stat->tdma_timer_base == 3 && coex_stat->wl_slot_extend) {
 		(void)0;
 		rtw_coex_wl_slot_extend(rtwdev, false);
@@ -235,7 +234,6 @@ static void rtw_coex_wl_ccklock_detect(struct rtw_dev *rtwdev)
 			coex_stat->wl_cck_lock = true;
 
 			(void)0;
-
 		} else {
 			coex_stat->wl_cck_lock = false;
 
@@ -400,7 +398,6 @@ static void rtw_coex_write_scbd(struct rtw_dev *rtwdev, u16 bitpos, bool set)
 		rtw_write16(rtwdev, REG_WIFI_BT_INFO, val);
 	}
 }
-
 
 static u16 rtw_coex_read_scbd(struct rtw_dev *rtwdev)
 {
@@ -652,7 +649,6 @@ static struct sk_buff *rtw_coex_info_request(struct rtw_dev *rtwdev,struct rtw_c
 	(void)rtwdev;
 	(void)req;return cx_info_request(rtwdev,req);}
 
-
 static bool rtw_coex_get_bt_scan_type(struct rtw_dev *rtwdev, u8 *scan_type)
 {
 	(void)rtwdev;
@@ -692,7 +688,6 @@ static bool rtw_coex_set_lna_constrain_level(struct rtw_dev *rtwdev,
 
 #define case_BTSTATUS(src) \
 	case COEX_BTSTATUS_##src: return #src
-
 
 static void rtw_coex_update_bt_link_info(struct rtw_dev *rtwdev)
 {
@@ -892,7 +887,6 @@ static void rtw_coex_set_bt_rx_gain(struct rtw_dev *rtwdev, u8 bt_lna_lvl)
   coex_dm->cur_bt_lna_lvl = bt_lna_lvl;
 }
 
-
 static void rtw_coex_set_rf_para(struct rtw_dev *rtwdev,
 				 struct coex_rf_para para)
 {
@@ -925,7 +919,6 @@ static u32 rtw_coex_read_indirect_reg(struct rtw_dev *rtwdev, u16 addr)
 	return val;
 }
 
-
 static void rtw_coex_write_indirect_reg(struct rtw_dev *rtwdev, u16 addr,
 				 u32 mask, u32 val)
 {
@@ -942,7 +935,6 @@ static void rtw_coex_write_indirect_reg(struct rtw_dev *rtwdev, u16 addr,
 	if (!ltecoex_reg_write(rtwdev, addr, tmp))
 		rtw_err(rtwdev, "failed to write indirect register\n");
 }
-
 
 static void rtw_coex_coex_ctrl_owner(struct rtw_dev *rtwdev, bool wifi_control)
 {
@@ -1290,7 +1282,6 @@ static void rtw_coex_tdma(struct rtw_dev *rtwdev, bool force, u32 tcase)
 					  chip->tdma_nsant[n].para[4]);
 	}
 
-
 	(void)0;
 }
 
@@ -1443,10 +1434,8 @@ static void rtw_coex_set_ant_path(struct rtw_dev *rtwdev, bool force, u8 phase)
 #define case_ALGO(src) \
 	case COEX_ALGO_##src: return #src
 
-
 #define case_BT_PROFILE(src) \
 	case BPM_##src: return #src
-
 
 static u8 rtw_coex_algorithm(struct rtw_dev *rtwdev)
 {
@@ -2528,8 +2517,6 @@ static void rtw_coex_run_coex(struct rtw_dev *rtwdev, u8 reason)
 	struct rtw_coex_stat *coex_stat = &coex->stat;
 	bool rf4ce_en = false;
 
-	
-
 	if (!test_bit(RTW_FLAG_RUNNING, rtwdev->flags))
 		return;
 
@@ -2759,13 +2746,11 @@ static void rtw_coex_power_on_setting(struct rtw_dev *rtwdev)
 	rtw_coex_set_gnt_debug(rtwdev);
 }
 
-
 static void rtw_coex_power_off_setting(struct rtw_dev *rtwdev)
 {
 	(void)rtwdev;
 	rtw_write16(rtwdev, REG_WIFI_BT_INFO, BIT_BT_INT_EN);
 }
-
 
 static void rtw_coex_init_hw_config(struct rtw_dev *rtwdev, bool wifi_only)
 {
@@ -2773,7 +2758,6 @@ static void rtw_coex_init_hw_config(struct rtw_dev *rtwdev, bool wifi_only)
 	(void)wifi_only;
 	__rtw_coex_init_hw_config(rtwdev, wifi_only);
 }
-
 
 static void rtw_coex_ips_notify(struct rtw_dev *rtwdev, u8 type)
 {
@@ -3441,10 +3425,8 @@ static void rtw_coex_bt_relink_work(struct work_struct *work)
 					      coex.bt_relink_work.work);
 	struct rtw_coex_stat *coex_stat = &rtwdev->coex.stat;
 
-	
 	coex_stat->bt_setup_link = false;
 	rtw_coex_run_coex(rtwdev, COEX_RSN_WLSTATUS);
-	
 }
 
 static void rtw_coex_bt_reenable_work(struct work_struct *work)
@@ -3454,9 +3436,7 @@ static void rtw_coex_bt_reenable_work(struct work_struct *work)
 					      coex.bt_reenable_work.work);
 	struct rtw_coex_stat *coex_stat = &rtwdev->coex.stat;
 
-	
 	coex_stat->bt_reenable = false;
-	
 }
 
 static void rtw_coex_defreeze_work(struct work_struct *work)
@@ -3467,11 +3447,9 @@ static void rtw_coex_defreeze_work(struct work_struct *work)
 	struct rtw_coex *coex = &rtwdev->coex;
 	struct rtw_coex_stat *coex_stat = &rtwdev->coex.stat;
 
-	
 	coex->freeze = false;
 	coex_stat->wl_hi_pri_task1 = false;
 	rtw_coex_run_coex(rtwdev, COEX_RSN_WLSTATUS);
-	
 }
 
 static void rtw_coex_wl_remain_work(struct work_struct *work)
@@ -3481,10 +3459,8 @@ static void rtw_coex_wl_remain_work(struct work_struct *work)
 					      coex.wl_remain_work.work);
 	struct rtw_coex_stat *coex_stat = &rtwdev->coex.stat;
 
-	
 	coex_stat->wl_gl_busy = test_bit(RTW_FLAG_BUSY_TRAFFIC, rtwdev->flags);
 	rtw_coex_run_coex(rtwdev, COEX_RSN_WLSTATUS);
-	
 }
 
 static void rtw_coex_bt_remain_work(struct work_struct *work)
@@ -3494,10 +3470,8 @@ static void rtw_coex_bt_remain_work(struct work_struct *work)
 					      coex.bt_remain_work.work);
 	struct rtw_coex_stat *coex_stat = &rtwdev->coex.stat;
 
-	
 	coex_stat->bt_inq_remain = coex_stat->bt_inq_page;
 	rtw_coex_run_coex(rtwdev, COEX_RSN_BTSTATUS);
-	
 }
 
 static void rtw_coex_wl_connecting_work(struct work_struct *work)
@@ -3507,11 +3481,9 @@ static void rtw_coex_wl_connecting_work(struct work_struct *work)
 					      coex.wl_connecting_work.work);
 	struct rtw_coex_stat *coex_stat = &rtwdev->coex.stat;
 
-	
 	coex_stat->wl_connecting = false;
 	(void)0;
 	rtw_coex_run_coex(rtwdev, COEX_RSN_WLSTATUS);
-	
 }
 
 static void rtw_coex_bt_multi_link_remain_work(struct work_struct *work)
@@ -3521,9 +3493,7 @@ static void rtw_coex_bt_multi_link_remain_work(struct work_struct *work)
 		coex.bt_multi_link_remain_work.work);
 	struct rtw_coex_stat *coex_stat = &rtwdev->coex.stat;
 
-	
 	coex_stat->bt_multi_link_remain = false;
-	
 }
 
 static void rtw_coex_wl_ccklock_work(struct work_struct *work)
@@ -3533,8 +3503,6 @@ static void rtw_coex_wl_ccklock_work(struct work_struct *work)
 					      coex.wl_ccklock_work.work);
 	struct rtw_coex_stat *coex_stat = &rtwdev->coex.stat;
 
-	
 	coex_stat->wl_cck_lock = false;
-	
 }
 

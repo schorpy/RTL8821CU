@@ -29,7 +29,6 @@ static void rtw8821c_coex_cfg_init(struct rtw_dev *rtwdev)
 			BCN_PRI_EN);
 }
 
-
 static void rtw8821c_coex_cfg_ant_switch(struct rtw_dev *rtwdev, u8 ctrl_type,
 					 u8 pos_type)
 {
@@ -130,11 +129,9 @@ static void rtw8821c_coex_cfg_ant_switch(struct rtw_dev *rtwdev, u8 ctrl_type,
 	}
 }
 
-
 static void rtw8821c_coex_cfg_gnt_fix(struct rtw_dev *rtwdev)
 {
 	(void)rtwdev;}
-
 
 static void rtw8821c_coex_cfg_gnt_debug(struct rtw_dev *rtwdev)
 {
@@ -146,7 +143,6 @@ static void rtw8821c_coex_cfg_gnt_debug(struct rtw_dev *rtwdev)
 	rtw_write32_clr(rtwdev, REG_SYS_SDIO_CTRL, BIT_SDIO_INT);
 	rtw_write32_clr(rtwdev, REG_SYS_SDIO_CTRL, BIT_DBG_GNT_WL_BT);
 }
-
 
 static void rtw8821c_coex_cfg_rfe_type(struct rtw_dev *rtwdev)
 {
@@ -191,7 +187,6 @@ static void rtw8821c_coex_cfg_rfe_type(struct rtw_dev *rtwdev)
 	}
 }
 
-
 static void rtw8821c_coex_cfg_wl_tx_power(struct rtw_dev *rtwdev, u8 wl_pwr)
 {
 	(void)rtwdev;
@@ -210,12 +205,10 @@ static void rtw8821c_coex_cfg_wl_tx_power(struct rtw_dev *rtwdev, u8 wl_pwr)
 	coex_dm->cur_wl_pwr_lvl = wl_pwr;
 }
 
-
 static void rtw8821c_coex_cfg_wl_rx_gain(struct rtw_dev *rtwdev, bool low_gain)
 {
 	(void)rtwdev;
 	(void)low_gain;}
-
 
 static void rtw8821c_false_alarm_statistics(struct rtw_dev *rtwdev)
 {
@@ -272,7 +265,6 @@ static void rtw8821c_false_alarm_statistics(struct rtw_dev *rtwdev)
 
 static const struct rtw_chip_ops cx_ops_8821c={rtw8821c_coex_cfg_init,rtw8821c_coex_cfg_ant_switch,rtw8821c_coex_cfg_gnt_fix,rtw8821c_coex_cfg_gnt_debug,rtw8821c_coex_cfg_rfe_type,rtw8821c_coex_cfg_wl_tx_power,rtw8821c_coex_cfg_wl_rx_gain};
 
-
 static void rtw8822b_coex_cfg_init(struct rtw_dev *rtwdev)
 {
 	(void)rtwdev;
@@ -297,7 +289,6 @@ static void rtw8822b_coex_cfg_init(struct rtw_dev *rtwdev)
 	/* GNT_BT=1 while select both */
 	rtw_write16_set(rtwdev, REG_BT_COEX_V2, BIT_GNT_BT_POLARITY);
 }
-
 
 static void rtw8822b_coex_cfg_ant_switch(struct rtw_dev *rtwdev,
 					 u8 ctrl_type, u8 pos_type)
@@ -386,12 +377,10 @@ static void rtw8822b_coex_cfg_ant_switch(struct rtw_dev *rtwdev,
 	}
 }
 
-
 static void rtw8822b_coex_cfg_gnt_fix(struct rtw_dev *rtwdev)
 {
 	(void)rtwdev;
 }
-
 
 static void rtw8822b_coex_cfg_gnt_debug(struct rtw_dev *rtwdev)
 {
@@ -402,7 +391,6 @@ static void rtw8822b_coex_cfg_gnt_debug(struct rtw_dev *rtwdev)
 	rtw_write8_mask(rtwdev, REG_PAD_CTRL1 + 1, BIT_LED1DIS >> 8, 0);
 	rtw_write8_mask(rtwdev, REG_SYS_SDIO_CTRL + 3, BIT_DBG_GNT_WL_BT >> 24, 0);
 }
-
 
 static void rtw8822b_coex_cfg_rfe_type(struct rtw_dev *rtwdev)
 {
@@ -453,7 +441,6 @@ static void rtw8822b_coex_cfg_rfe_type(struct rtw_dev *rtwdev)
 	rtw_coex_write_indirect_reg(rtwdev, LTE_BT_TRX_CTRL, MASKLWORD, 0xffff);
 }
 
-
 static void rtw8822b_coex_cfg_wl_tx_power(struct rtw_dev *rtwdev, u8 wl_pwr)
 {
 	(void)rtwdev;
@@ -477,7 +464,6 @@ static void rtw8822b_coex_cfg_wl_tx_power(struct rtw_dev *rtwdev, u8 wl_pwr)
 	for (i = 0; i < ARRAY_SIZE(reg_addr); i++)
 		rtw_write8_mask(rtwdev, reg_addr[i], 0xff, pwr);
 }
-
 
 static void rtw8822b_coex_cfg_wl_rx_gain(struct rtw_dev *rtwdev, bool low_gain)
 {
@@ -539,7 +525,6 @@ static void rtw8822b_coex_cfg_wl_rx_gain(struct rtw_dev *rtwdev, bool low_gain)
 		rtw_write_rf(rtwdev, RF_PATH_B, RF_RCKD, 0x2, 0x0);
 	}
 }
-
 
 static void rtw8822b_false_alarm_statistics(struct rtw_dev *rtwdev)
 {
@@ -622,7 +607,6 @@ static void rtw8822c_coex_cfg_init(struct rtw_dev *rtwdev)
 	rtw_write_rf(rtwdev, RF_PATH_B, RF_MODOPT, 0xfffff, 0x40000);
 }
 
-
 static void rtw8822c_coex_cfg_gnt_fix(struct rtw_dev *rtwdev)
 {
 	(void)rtwdev;
@@ -703,7 +687,6 @@ static void rtw8822c_coex_cfg_gnt_fix(struct rtw_dev *rtwdev)
 	}
 }
 
-
 static void rtw8822c_coex_cfg_gnt_debug(struct rtw_dev *rtwdev)
 {
 	(void)rtwdev;
@@ -713,7 +696,6 @@ static void rtw8822c_coex_cfg_gnt_debug(struct rtw_dev *rtwdev)
 	rtw_write8_mask(rtwdev, REG_PAD_CTRL1 + 1, BIT_LED1DIS >> 8, 0);
 	rtw_write8_mask(rtwdev, REG_SYS_SDIO_CTRL + 3, BIT_DBG_GNT_WL_BT >> 24, 0);
 }
-
 
 static void rtw8822c_coex_cfg_rfe_type(struct rtw_dev *rtwdev)
 {
@@ -739,7 +721,6 @@ static void rtw8822c_coex_cfg_rfe_type(struct rtw_dev *rtwdev)
 	rtw_coex_write_indirect_reg(rtwdev, LTE_BT_TRX_CTRL, MASKLWORD, 0xffff);
 }
 
-
 static void rtw8822c_coex_cfg_wl_tx_power(struct rtw_dev *rtwdev, u8 wl_pwr)
 {
 	(void)rtwdev;
@@ -752,7 +733,6 @@ static void rtw8822c_coex_cfg_wl_tx_power(struct rtw_dev *rtwdev, u8 wl_pwr)
 
 	coex_dm->cur_wl_pwr_lvl = wl_pwr;
 }
-
 
 static void rtw8822c_coex_cfg_wl_rx_gain(struct rtw_dev *rtwdev, bool low_gain)
 {
@@ -774,7 +754,6 @@ static void rtw8822c_coex_cfg_wl_rx_gain(struct rtw_dev *rtwdev, bool low_gain)
 		rtw_write_rf(rtwdev, RF_PATH_A, RF_RCK, RFREG_MASK, 0x36);
 		rtw_write_rf(rtwdev, RF_PATH_B, RF_RCKD, RFREG_MASK, 0x22);
 		rtw_write_rf(rtwdev, RF_PATH_B, RF_RCK, RFREG_MASK, 0x36);
-
 	} else {
 		(void)0;
 
@@ -785,7 +764,6 @@ static void rtw8822c_coex_cfg_wl_rx_gain(struct rtw_dev *rtwdev, bool low_gain)
 		rtw_write_rf(rtwdev, RF_PATH_B, RF_RCK, RFREG_MASK, 0x0);
 	}
 }
-
 
 static void rtw8822c_false_alarm_statistics(struct rtw_dev *rtwdev)
 {

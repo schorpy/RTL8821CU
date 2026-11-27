@@ -13,10 +13,6 @@ int RTWUSBController::ampduTXStart(ieee80211com*ic,ieee80211_node*ni,uint8_t tid
     if(!ic||!ni||tid>=16)return EINVAL;
     auto*core=static_cast<rtwn_softc*>(ic->ic_softc);auto*s=owner(core->sc_ops.cookie);
     return ampdu88TXStart(ic,ni,tid);
-    
-    
-    
-    
 }
 void RTWUSBController::ampduRXStop(ieee80211com*,ieee80211_node*,uint8_t) {
     /* net80211 owns the receive window and its timers. No hardware BA table. */
