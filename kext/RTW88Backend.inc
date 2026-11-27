@@ -5,8 +5,6 @@
  * HT20 plus non-DFS5GHz HT40/VHT20/40/80, bounded by board RF streams.
  * net80211 owns BA windows; TX descriptors require each live agreement. */
 #include "RTL8821CUFirmware.inc"
-#include "RTL8822BUFirmware.inc"
-#include "RTL8822CUFirmware.inc"
 static uint16_t rtw88RateMask(const ieee80211_rateset&r,bool basic){
  static const uint8_t values[12]={2,4,11,22,12,18,24,36,48,72,96,108};uint16_t result=0;
  if(r.rs_nrates>sizeof(r.rs_rates))return 0;for(unsigned i=0;i<r.rs_nrates;i++){if(basic&&!(r.rs_rates[i]&IEEE80211_RATE_BASIC))continue;for(unsigned j=0;j<12;j++)if((r.rs_rates[i]&IEEE80211_RATE_VAL)==values[j])result|=(uint16_t)(1U<<j);}return result;
