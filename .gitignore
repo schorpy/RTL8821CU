@@ -1,0 +1,25 @@
+/build/
+/build-sanitized/
+/build-*/
+/out/
+/out-*/
+.DS_Store
+*.dSYM/
+*.kext/
+*.xcuserstate
+/out-asan/
+/.xcode-derived/
+/Release/
+/MacKernelSDK/
+__pycache__/
+*.pyc
+
+/out-net80211-ht/
+/out-net80211-ba/
+/out-rtwn-ht/
+/out-rtwn-ht-tx/
+/out-rtl8814au-phy/
+/out-net80211-runtime/
+
+# AirLayer build output
+/airlayer/Build/

@@ -1,0 +1,15 @@
+capture,usb,family,working_in55,observed_mode55,source61_fix,pending_items,validation61,partial_collection
+18:49:15,0BDA:B812,RTL8822BU,yes,HT20/2 streams; channel 157,Non-DFS HT40/VHT20/40/80 implemented,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,yes
+18:54:14,2357:010C,RTL8188EU,yes,"b/g, no HT; channel 6",HT20/MCS/QoS/BA implemented,native RX / Ethernet delivery discrepancy; cause of CCMP replay +2 unexplained,build61 connection/traffic regression and speed validation pending,no
+18:58:06,2357:0107,RTL8192EU,yes,HT40/2 streams; channel 6,HT40/2 streams already observed; no new isolated causal fix,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,no
+19:00:28,2357:0109,RTL8192EU,yes,HT40/2 streams; channel 6,HT40/2 streams already observed; no new isolated causal fix,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,no
+19:02:05,0BDA:0179,RTL8188EU,yes,"b/g, no HT; channel 6",HT20/MCS/QoS/BA implemented,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,no
+19:03:36,0BDA:C811,RTL8821CU,yes,HT20/1 stream; channel 157,Non-DFS HT40/VHT20/40/80 implemented,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,no
+19:04:55,0BDA:C811,RTL8821CU,yes,HT20/1 stream; channel 157,Non-DFS HT40/VHT20/40/80 implemented,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,no
+19:06:32,0BDA:8179,RTL8188EU,yes,"b/g, no HT; channel 6",HT20/MCS/QoS/BA implemented,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,no
+19:08:00,20F4:808A,RTL8822BU,yes,HT20/2 streams; channel 157,Non-DFS HT40/VHT20/40/80 implemented,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,no
+19:09:42,0BDA:8178,RTL8192CU,yes,"b/g, no HT; channel 6",HT20/MCS/QoS/BA implemented,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,yes
+19:11:07,2357:0115,RTL8822BU,yes,HT20/2 streams; channel 157,Non-DFS HT40/VHT20/40/80 implemented,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,yes
+19:13:20,7392:A611,RTL8723BU (profile),no,no controller,USB four OUT / three DMA queues,physical cause of USB discovery unconfirmed,"loading, scanning, WPA2 and traffic pending",yes
+19:15:01,2357:0108,RTL8192EU,yes,HT40/2 streams; channel 6,HT40/2 streams already observed; no new isolated causal fix,native RX / Ethernet delivery discrepancy,build61 connection/traffic regression and speed validation pending,yes
+19:20:26,2357:0120,RTL8821AU,no,"no channel, scan or association",resident AU MCU reset; AU VHT80 power calibration,failure cause unidentified; 2.4 GHz omission unexplained; enable/scan result not captured,"functional radio loading, scanning, WPA2 and traffic pending",no
