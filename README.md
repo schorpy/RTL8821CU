@@ -37,11 +37,17 @@ Three kexts, each in its own folder:
 | Activity LED (on with Wi-Fi, blinks with traffic) | ✅ |
 | Bluetooth | ✅ |
 | AirDrop iPhone → Mac | ✅ at ~10–50 cm |
-| AirDrop Mac → iPhone | ⚠️ works, not always |
+| AirDrop Mac → iPhone | ✅ with the iPhone set to **Everyone for 10 Minutes** |
 | AirDrop at 1 m or more | ❌ not reliable yet |
 
 Use a **5 GHz network**, ideally on channel 149, the AirDrop channel. A USB
 extension cable that puts the adapter in the open helps range.
+
+For Mac → iPhone, set the iPhone's AirDrop to **Everyone for 10 Minutes**
+(it switches itself back to Contacts Only). In Contacts Only mode the iPhone
+ignores the Mac's request, and the Mac reports "Declined". From a new iPhone,
+the first transfer may ask for a code; if it then hangs, turn AirDrop off and
+on on the iPhone.
 
 ## Supported adapters
 
