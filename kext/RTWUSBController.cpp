@@ -18,8 +18,6 @@
 #include <net80211/ieee80211_priv.h>
 #include "rtw/RTL8192EU.h"
 #include "rtw/USBPackets.h"
-#include "RTL8192EUFirmware.inc"
-#include "LegacyUSBWiFiFirmware.inc"
 #include "rtw/DiagnosticPublishPolicy.hpp"
 #include <libkern/c++/OSNumber.h>
 #include "RTWBandCapabilities.hpp"
@@ -172,31 +170,6 @@ int RTWUSBController::writeRegion(void*p,uint16_t a,const uint8_t*b,size_t n) {
 int RTWUSBController::ioError(void*p) {
     auto *s=owner(p); return !s->present_ || s->sleeping_ || s->usbError_ != kIOReturnSuccess ? EIO : 0;
 }
-int RTWUSBController::busPower(void*p) { return rtw92eu_power_on(&owner(p)->core_); }
-int RTWUSBController::busDMA(void*p) { auto*s=owner(p); return rtw92eu_dma_init(&s->core_,s->endpoints_.num_bulk_out); }
-int RTWUSBController::busFirmware(void*p,int page,uint8_t*b,int n) { return rtw92eu_fw_loadpage(&owner(p)->core_,page,b,n); }
-int RTWUSBController::loadFirmware(void*p,u_char **bytes,size_t *length) {
-    if (!bytes || !length) return EINVAL;
-    *bytes=nullptr;*length=0;
-    auto*s=owner(p);const uint8_t*image=nullptr;size_t count=0;
-    switch(s->family_){
-    case RTW_WIFI_RTL8192EU:image=RTW8192EUFirmware;count=sizeof(RTW8192EUFirmware);break;
-    case RTW_WIFI_RTL8188EU:image=rtl8188eu;count=sizeof(rtl8188eu);break;
-    case RTW_WIFI_RTL8192CU:
-        if((s->core_.chip&(RTWN_CHIP_UMC_A_CUT|RTWN_CHIP_92C))==RTWN_CHIP_UMC_A_CUT){image=rtl8192cU;count=sizeof(rtl8192cU);}
-        else {image=rtl8192cT;count=sizeof(rtl8192cT);}
-        break;
-    default:return ENODEV;
-    }
-    rtw_8192eu_fw_info info{};
-    if(!rtw_usb_wifi_inspect_firmware(s->family_,image,count,&info))return EINVAL;
-    *bytes=static_cast<u_char *>(::malloc(count,0,0));
-    if (!*bytes) return ENOMEM;
-    memcpy(*bytes,image,count);*length=count;return 0;
-}
-void RTWUSBController::busMAC(void*p) { auto*s=owner(p);int e=rtw92eu_mac_init(&s->core_);if(e&&!s->core_.core_error)s->core_.core_error=e; }
-void RTWUSBController::busBB(void*p) { auto*s=owner(p);int e=rtw92eu_bb_init(&s->core_);if(e&&!s->core_.core_error)s->core_.core_error=e; }
-void RTWUSBController::busAggregation(void*p) { auto*s=owner(p);int e=rtw92eu_aggr_init(&s->core_,s->rxPipe_->getSpeed()==kUSBHostConnectionSpeedHigh);if(e&&!s->core_.core_error)s->core_.core_error=e; }
 int RTWUSBController::busAllocate(void*p) { auto*s=owner(p);return s->allocateTransfers(); }
 int RTWUSBController::busInitialize(void*p) {
     auto*s=owner(p);
@@ -499,8 +472,9 @@ IOReturn RTWUSBController::initializePlatform() {
     setProperty("RTWSiliconFamily",rtw_usb_wifi_family_name(family_));
     rtwn_ops&o=core_.sc_ops;o.cookie=this;o.delay_us=delayUS;o.write_region=writeRegion;o.io_error=ioError;
     o.read_1=read1;o.read_2=read2;o.read_4=read4;o.write_1=write1;o.write_2=write2;o.write_4=write4;
-    o.tx=transmit;o.power_on=busPower;o.dma_init=busDMA;o.fw_loadpage=busFirmware;o.load_firmware=loadFirmware;
-    o.mac_init=busMAC;o.bb_init=busBB;o.aggr_init=busAggregation;o.alloc_buffers=busAllocate;o.init=busInitialize;
+    /* rtwn_attach/rtwn_init (RTL8192EU HAL, firmware) are not used: the
+     * rtw88 backend attaches and starts the RTL8821CU. */
+    o.tx=transmit;o.alloc_buffers=busAllocate;o.init=busInitialize;
     o.stop=busStop;o.is_oactive=busBusy;o.next_scan=nextScan;o.cancel_scan=cancelScan;
     o.next_calib=nextCalibration;o.cancel_calib=cancelCalibration;o.wait_async=waitAsync;
     device_.provider=usb_;device_._data=this;strlcpy(device_.dv_xname,rtw_usb_wifi_family_name(family_),sizeof(device_.dv_xname));

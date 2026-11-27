@@ -11,7 +11,7 @@
 #include <kern/thread_call.h>
 #include <IOKit/usb/IOUSBHostInterface.h>
 #include <IOKit/usb/IOUSBHostPipe.h>
-#include "RTW8192EUHAL.hpp"
+#include "../vendor/rtwn/rtwnvar.h"
 #include "RTWControl.h"
 #include "rtw/USBDescriptors.h"
 #include "rtw/RTL8192EUDataPath.h"
@@ -273,9 +273,6 @@ private:
     static void delayUS(void *, uint32_t);
     static int writeRegion(void *, uint16_t, const uint8_t *, size_t);
     static int ioError(void *);
-    static int busPower(void *), busDMA(void *), busFirmware(void *, int, uint8_t *, int);
-    static int loadFirmware(void *, u_char **, size_t *);
-    static void busMAC(void *), busBB(void *), busAggregation(void *);
     static int busAllocate(void *), busInitialize(void *), busBusy(void *);
     static void busStop(void *), nextScan(void *), cancelScan(void *);
     static void nextCalibration(void *), cancelCalibration(void *), waitAsync(void *);

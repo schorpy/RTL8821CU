@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parent.parent
 module_version = plistlib.loads((root / 'kext/Info.plist').read_bytes())['CFBundleVersion']
 sources = sorted(str(p.relative_to(root)) for p in (root / 'src').glob('*.c'))
 sources += ['kext/RTWUSBController.cpp', 'kext/RTWUserClient.cpp',
-            'kext/RTW8192EUHAL.cpp', 'kext/RTWNet80211Globals.cpp', 'vendor/rtwn/rtwn.cpp']
+            'kext/RTWNet80211Globals.cpp', 'vendor/rtwn/rtwn.cpp']
 sources += ['vendor/itl80211/' + p for p in json.loads((root / 'vendor/itl80211/sources.json').read_text())]
 headers = sorted(str(p.relative_to(root)) for folder in ['include', 'kext']
                  for p in (root / folder).rglob('*') if p.suffix in ['.h', '.hpp', '.inc'])
