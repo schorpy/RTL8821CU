@@ -77,11 +77,23 @@ cd bluetooth && make                  # bluetooth/build/RealtekBluetoothFirmware
 ## Install (OpenCore)
 
 1. Copy to `EFI/OC/Kexts/`: `TahoeRealtekWiFi.kext`, `RTL88AirLayer.kext`,
-   `RealtekBluetoothFirmware.kext`, plus **Lilu** and **BlueToolFixup** from
-   [Acidanthera](https://github.com/acidanthera/BrcmPatchRAM/releases).
-2. `config.plist` → `Kernel` → `Add`, in this order: `Lilu`, `BlueToolFixup`,
-   `RealtekBluetoothFirmware`, `TahoeRealtekWiFi`, then `RTL88AirLayer`
-   **after** `TahoeRealtekWiFi`.
+   `RealtekBluetoothFirmware.kext`, plus from Acidanthera
+   [**Lilu**](https://github.com/acidanthera/Lilu/releases) and
+   [**BlueToolFixup**](https://github.com/acidanthera/BrcmPatchRAM/releases)
+   (in the BrcmPatchRAM release; tested with 2.7.2, unmodified). BlueToolFixup
+   is a Lilu plugin that lets macOS 12 and later use a non-Apple Bluetooth
+   controller; RealtekBluetoothFirmware loads the firmware into it.
+2. `config.plist` → `Kernel` → `Add`, in this order (as tested):
+
+   | # | Kext | MinKernel |
+   |---|---|---|
+   | 1 | `Lilu.kext` | |
+   | 2 | `RealtekBluetoothFirmware.kext` | 20.0.0 |
+   | 3 | `TahoeRealtekWiFi.kext` | 22.0.0 |
+   | 4 | `BlueToolFixup.kext` | 21.0.0 |
+   | 5 | `RTL88AirLayer.kext` (always **after** `TahoeRealtekWiFi`) | |
+
+   Other kexts can sit in between.
 3. Boot-args (`NVRAM` → `Add` → `7C436110-AB2A-4BBB-A880-FE41995C9F82`):
 
    ```
@@ -89,9 +101,14 @@ cd bluetooth && make                  # bluetooth/build/RealtekBluetoothFirmware
    ```
 
    `<your build>` is `sw_vers -buildVersion`, for example `25G342`.
-4. **Do not** load IO80211FamilyLegacy, IOSkywalkFamily or AirPortBrcmNIC,
+4. Bluetooth NVRAM reset: in the same `7C436110-…` section, add
+   `bluetoothExternalDongleFailed` (Data `00`) and
+   `bluetoothInternalControllerInfo` (Data, 14 zero bytes), and list both
+   under `NVRAM` → `Delete` → `7C436110-…`. macOS otherwise can remember a
+   USB Bluetooth dongle as failed and stop using it.
+5. **Do not** load IO80211FamilyLegacy, IOSkywalkFamily or AirPortBrcmNIC,
    and no Broadcom Bluetooth kexts (BrcmPatchRAM3, BrcmFirmwareRepo).
-5. Reboot and join a 5 GHz network. For AirDrop: Finder → AirDrop → "Allow
+6. Reboot and join a 5 GHz network. For AirDrop: Finder → AirDrop → "Allow
    me to be discovered by: Everyone".
 
 Keep a known-good EFI to fall back to while testing.
