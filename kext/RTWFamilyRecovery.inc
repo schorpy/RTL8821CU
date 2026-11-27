@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * Common lifecycle, dedicated silicon operations. AU keeps its independently
  * qualified implementation. No timer/status path can retire a failure latch. */
-extern void rtwn_efuse_read(struct rtwn_softc *,uint8_t *,size_t);
-bool RTWUSBController::isLegacyRecoveryFamily() const {
-    return false;
+static bool sameIdentityDescriptor(const rtw_chip_identity_descriptor &a,
+                                   const rtw_chip_identity_descriptor &b)
+{
+    return a.vendor==b.vendor&&a.product==b.product&&a.bcd_device==b.bcd_device&&
+        a.configuration==b.configuration&&a.interface_number==b.interface_number&&
+        a.interface_class==b.interface_class&&a.interface_subclass==b.interface_subclass&&
+        a.interface_protocol==b.interface_protocol&&a.alternate_setting==b.alternate_setting;
 }
 bool RTWUSBController::familyRecoveryAvailable() const {
     return attached_&&present_&&usbOpened_&&usb_&&!sleeping_&&!closing_&&!stopping_&&usbError_==kIOReturnSuccess&&completionLock_&&rxRecovery_.initialDrainError==kIOReturnSuccess;
@@ -13,28 +17,6 @@ bool RTWUSBController::familyRecoveryDrained() const {
     const IOInterruptState lock=IOSimpleLockLockDisableInterrupt(completionLock_);
     const bool drained=rtw_transfer_drained(&ledger_)!=0&&!rxRecovery_.initialDrainMask;
     IOSimpleLockUnlockEnableInterrupt(completionLock_,lock);return drained;
-}
-int RTWUSBController::readLegacyRecoveryIdentity(bool compare) {
-    return ENXIO;
-    const int original=core_.core_error;core_.core_error=0;
-    const uint32_t cfg=readRegister(R92C_SYS_CFG,4),bond=readRegister(R92C_HPON_FSM,4);
-    const size_t bytes=512U;
-    rtwn_efuse_read(&core_,recoveryLegacyRead_,bytes);
-    int error=core_.core_error?core_.core_error:ioError(this);core_.core_error=original;
-    if(error)return error;
-    /* SYS_CFG contains live clocks/power bits. Compare only silicon cut,
-     * foundry, bus/package, test/MP and chain bonding identity. */
-    const uint32_t mask=R92C_SYS_CFG_CHIP_VER_RTL_M|R92C_SYS_CFG_VENDOR_UMC|
-        R92C_SYS_CFG_TRP_VAUX_EN|R92C_SYS_CFG_TYPE_92C|R92C_SYS_CFG_BD_PKG_SEL|R92C_SYS_CFG_BD_HCI_SEL;
-    if(compare){
-        if(core_.chip!=recoveryLegacyChip_||(cfg&mask)!=recoveryLegacySysCfg_||
-           (bond&0x00c00000U)!=recoveryLegacyBonding_||
-           memcmp(recoveryLegacyRead_,recoveryLegacyROM_,bytes))return ENODEV;
-    }else {
-        recoveryLegacyChip_=core_.chip;recoveryLegacySysCfg_=cfg&mask;
-        recoveryLegacyBonding_=bond&0x00c00000U;memcpy(recoveryLegacyROM_,recoveryLegacyRead_,bytes);
-    }
-    return 0;
 }
 int RTWUSBController::captureFamilyRecoveryIdentity() {
     
@@ -51,7 +33,7 @@ bool RTWUSBController::matchesFamilyRecoveryIdentity() const {
     rtw_chip_identity_descriptor descriptor{};
     if(!familyIdentitySaved_||family_!=recoveryFamily_||profile_!=recoveryProfile_||
        !profile_||profile_->family!=family_||usb_!=recoveryUSB_||!usbOpened_||
-       !read88IdentityDescriptor(&descriptor)||!same8814Descriptor(descriptor,recoveryDescriptor_))return false;
+       !read88IdentityDescriptor(&descriptor)||!sameIdentityDescriptor(descriptor,recoveryDescriptor_))return false;
     {
         if(rxPipe_!=recoveryRX_||memcmp(&endpoints_,&recoveryEndpoints_,sizeof(endpoints_)))return false;
         for(unsigned i=0;i<4;++i)if(txPipes_[i]!=recoveryTX_[i]||txMPS_[i]!=recoveryMPS_[i])return false;

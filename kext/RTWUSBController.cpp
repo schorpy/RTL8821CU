@@ -20,8 +20,6 @@
 #include "rtw/USBPackets.h"
 #include "RTL8192EUFirmware.inc"
 #include "LegacyUSBWiFiFirmware.inc"
-#include "RTL8814AUFirmware.inc"
-#include "RTL8192DUFirmware.inc"
 #include "rtw/DiagnosticPublishPolicy.hpp"
 #include <libkern/c++/OSNumber.h>
 #include "RTWBandCapabilities.hpp"
@@ -476,7 +474,7 @@ bool RTWUSBController::discoverUSB() {
     fact("RTWDiagUSBDiscoveryBulkOutAddresses",addresses,64);
     if(parsed!=RTW_DESC_OK)return stage("endpoint-descriptor");
     if(endpoints_.num_bulk_in!=1)return stage("bulk-in-count");
-    if(endpoints_.num_bulk_out<1||endpoints_.num_bulk_out>(family_==RTW_WIFI_RTL8814AU||family_==RTW_WIFI_RTL8723BU||is8812Family()||is88Family()?4:3))return stage("bulk-out-count");
+    if(endpoints_.num_bulk_out<1||endpoints_.num_bulk_out>(4))return stage("bulk-out-count");
     if(endpoints_.num_bulk_out<2)return stage("bulk-out-minimum");
     fact("RTWDiagUSBDiscoveryFailureEndpoint",endpoints_.bulk_in[0],8);
     rxPipe_=usb_->copyPipe(endpoints_.bulk_in[0]);if(!rxPipe_)return stage("bulk-in-pipe");
@@ -938,27 +936,23 @@ void RTWUSBController::publishRateControlDiagnostics() {
     if(associated&&node->ni_rates.rs_nrates<=nitems(node->ni_rates.rs_rates)&&node->ni_txrate<node->ni_rates.rs_nrates)
         selected=node->ni_rates.rs_rates[node->ni_txrate]&IEEE80211_RATE_VAL;
     if(uses88FirmwareRate())selected=0;
-    const bool legacyHT=false;
-    
     publishDiagnosticCounter("RTWDiagFirmwareRateControl",(uint64_t)(uses88FirmwareRate()));
     publishDiagnosticCounter("RTWDiagSiliconFamily",(uint64_t)family_);
     publishDiagnosticCounter("RTWDiagTXRate500Kbps",selected);
-    const auto* hwRate=associated&&uses88FirmwareRate()?&r88Rates_.rates:associated&&uses8814FirmwareRate()?&acRateConfig_:nullptr;
+    const auto* hwRate=associated&&uses88FirmwareRate()?&r88Rates_.rates:nullptr;
     const bool r88HT=associated&&uses88FirmwareRate()&&r88Rates_.rates.ht;
-    const bool acHT=hwRate&&hwRate->ht,auHT=false;
-    const bool auVHT=auHT&&auRateConfig_.vht;
+    const bool acHT=hwRate&&hwRate->ht;
     const bool r88VHT=r88HT&&r88Rates_.vht;
-    const bool duHT=false,fuHT=false,buHT=false,r23HT=false;
-    const bool htNegotiated=legacyHT||acHT||auHT||duHT||fuHT||buHT||r23HT;
+    const bool htNegotiated=acHT;
     publishDiagnosticCounter("RTWDiagHTNegotiated",(uint64_t)htNegotiated);
-    publishDiagnosticCounter("RTWDiagVHTNegotiated",(uint64_t)(auVHT||r88VHT));
-    publishDiagnosticCounter("RTWDiagHTRateMask",htNegotiated?(uint64_t)(r23HT?r23Rates_.mask:buHT?buRate_.mask:fuHT?fuRate_.mask:duHT?duMAC_.rates.mask:auHT?auRateConfig_.mask:acHT?hwRate->mask:core_.rate_config.rate_mask):0);
-    publishDiagnosticCounter("RTWDiagHTSGI20Negotiated",(uint64_t)(((legacyHT)&&core_.rate_config.sgi20)||(r23HT&&r23Rates_.sgi)||(buHT&&buRate_.width_mhz==20&&buRate_.sgi)||(fuHT&&fuRate_.width_mhz==20&&fuRate_.sgi)||(duHT&&duMAC_.rates.sgi20)||(acHT&&(!r88HT||r88Rates_.width_mhz==20)&&hwRate->sgi20)||(auHT&&auRateConfig_.bandwidth_mhz==20&&auRateConfig_.short_gi)));
-    publishDiagnosticCounter("RTWDiagHTSGI40Negotiated",(uint64_t)((r88HT&&r88Rates_.width_mhz==40&&hwRate->sgi20)||(buHT&&buRate_.width_mhz==40&&buRate_.sgi)||(fuHT&&fuRate_.width_mhz==40&&fuRate_.sgi)||(auHT&&auRateConfig_.bandwidth_mhz==40&&auRateConfig_.short_gi)));
-    publishDiagnosticCounter("RTWDiagVHTSGI80Negotiated",(uint64_t)((r88VHT&&r88Rates_.width_mhz==80&&hwRate->sgi20)||(auVHT&&auRateConfig_.bandwidth_mhz==80&&auRateConfig_.short_gi)));
-    publishDiagnosticCounter("RTWDiagHTChannelWidthMHz",(uint64_t)(r88HT?r88Rates_.width_mhz:r23HT||legacyHT?20:buHT?buRate_.width_mhz:fuHT?fuRate_.width_mhz:duHT?20:auHT?auRateConfig_.bandwidth_mhz:acHT?20:usesFirmwareRate()?(core_.rate_config.bw40?40:20):0));
-    publishDiagnosticCounter("RTWDiagHTTXStreams",htNegotiated?(uint64_t)(r23HT||buHT?1:fuHT?((fuRate_.mask&0x0ff00000U)?2:1):duHT?((duMAC_.rates.mask&0x0ff00000U)?2:1):auHT?auRateConfig_.streams:acHT?hwRate->tx_streams:core_.rate_config.tx_streams):0);
-    publishDiagnosticCounter("RTWDiagHTRAID",htNegotiated?(uint64_t)(r23HT?r23Rates_.raid:buHT?buRate_.rate_id:fuHT?fuRate_.rate_id:duHT?duMAC_.rates.raid:auHT?auRateConfig_.rate_id:acHT?hwRate->rate_id:core_.rate_config.raid):0);
+    publishDiagnosticCounter("RTWDiagVHTNegotiated",(uint64_t)r88VHT);
+    publishDiagnosticCounter("RTWDiagHTRateMask",htNegotiated?(uint64_t)hwRate->mask:0);
+    publishDiagnosticCounter("RTWDiagHTSGI20Negotiated",(uint64_t)(acHT&&(!r88HT||r88Rates_.width_mhz==20)&&hwRate->sgi20));
+    publishDiagnosticCounter("RTWDiagHTSGI40Negotiated",(uint64_t)(r88HT&&r88Rates_.width_mhz==40&&hwRate->sgi20));
+    publishDiagnosticCounter("RTWDiagVHTSGI80Negotiated",(uint64_t)(r88VHT&&r88Rates_.width_mhz==80&&hwRate->sgi20));
+    publishDiagnosticCounter("RTWDiagHTChannelWidthMHz",(uint64_t)(r88HT?r88Rates_.width_mhz:acHT?20:0));
+    publishDiagnosticCounter("RTWDiagHTTXStreams",htNegotiated?(uint64_t)hwRate->tx_streams:0);
+    publishDiagnosticCounter("RTWDiagHTRAID",htNegotiated?(uint64_t)hwRate->rate_id:0);
     publishDiagnosticCounter("RTWDiagHTFWRateSubmitted",txHTPackets_);
     publishDiagnosticCounter("RTWDiagHTTXAMPDURequested",txAMPDUPackets_);
     publishDiagnosticCounter("RTWDiagHTRXBARPackets",rxBARPackets_);
@@ -1201,7 +1195,7 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
     mbuf_list list=MBUF_LIST_INITIALIZER();
     while(decodeUSBFrame(&iterator,&frame,&reportType)==RTW_PACKETS_OK){
         const auto&p=frame.payload;
-        if(reportType){++rxDiag_.c2h;if(reportType==7)handle8723C2H(p.mpdu,p.mpdu_length);else if(reportType==6)handle88C2H(p.mpdu,p.mpdu_length);else if(reportType==5){handle8812C2H(p.mpdu,p.mpdu_length);}else if(reportType==4)handle8814C2H(p.mpdu,p.mpdu_length);else if(reportType==1)handleTxReport(p.mpdu,p.mpdu_length);continue;}
+        if(reportType){++rxDiag_.c2h;if(reportType==6)handle88C2H(p.mpdu,p.mpdu_length);else if(reportType==1)handleTxReport(p.mpdu,p.mpdu_length);continue;}
         uint64_t*drop=nullptr;
         /* RTL radio ABI: while the AWDL hook is attached, every received
          * 802.11 frame whose A3 is the AWDL BSSID goes to the hook as raw
@@ -2061,7 +2055,7 @@ IOReturn RTWUSBController::newUserClient(task_t task,void*security,UInt32 type,O
     *handler=client;return kIOReturnSuccess;
 }
 IOReturn RTWUSBController::message(UInt32 type,IOService*provider,void*argument) {
-    if((type==kIOMessageServiceIsTerminated||type==kIOMessageServiceIsRequestingClose)&&(provider==usb_||is8192DUUSBProvider(provider))){
+    if((type==kIOMessageServiceIsTerminated||type==kIOMessageServiceIsRequestingClose)&&provider==usb_){
         // IOService does not call stop() on an opened client until that client
         // closes the terminated provider. Keep ourselves alive across close():
         // it can synchronously invoke stop() and trigger last-reference teardown.
@@ -2075,7 +2069,7 @@ IOReturn RTWUSBController::message(UInt32 type,IOService*provider,void*argument)
         IOReturn result=super::message(type,provider,argument);
         // Never close the provider under our workloop gate: close() may run
         // stop(), whose shutdown path must acquire that same gate.
-        if(quiesced){closeUSBProvider();close8192DUProviders();}
+        if(quiesced)closeUSBProvider();
         // When the gate is unavailable, releasePlatform() owns the fallback
         // close. Do not close before outstanding work has been quiesced.
         release();
@@ -2206,11 +2200,6 @@ void RTWUSBController::releasePlatform() {
     release88Storage();
     if(loop_){loop_->release();loop_=nullptr;}
     if(acPHYStorage_){IOFree(acPHYStorage_,acPHYSize_);acPHYStorage_=nullptr;acPHYSize_=0;acCore_.phy=nullptr;}
-    release8723Storage();
-    release8710BUStorage();
-    release8192FUStorage();
-    release8192DUStorage();
-    release8812Storage();
     if(runtimeLease_){runtimeLease_=false;RTWNet80211Release();}
 }
 void RTWUSBController::stop(IOService*provider) {
@@ -2219,15 +2208,7 @@ void RTWUSBController::stop(IOService*provider) {
     releasePlatform();super::stop(provider);markTeardownReady();
 }
 void RTWUSBController::free() {releasePlatform();if(lifecycleLock_){IOLockFree(lifecycleLock_);lifecycleLock_=nullptr;}super::free();}
-#include "RTW8814Bus.inc"
-#include "RTW8814Backend.inc"
-#include "RTW8814Recovery.inc"
-#include "RTW8812Backend.inc"
 #include "RTW88Backend.inc"
-#include "RTW8192DUBackend.inc"
-#include "RTW8192FUBackend.inc"
-#include "RTW8710BUBackend.inc"
-#include "RTW8723BUBackend.inc"
 #include "RTWFamilyRecovery.inc"
 
 // Called while the shared WorkLoop is gated. Never free a WorkLoop, an

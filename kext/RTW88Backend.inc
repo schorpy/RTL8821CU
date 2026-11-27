@@ -19,7 +19,7 @@ void RTWUSBController::refresh88Modes(){
  bool vht=ht&&supports88Band(true)&&!(ic.ic_userflags&IEEE80211_F_NOVHT)&&(ic.ic_curmode==IEEE80211_MODE_AUTO||ic.ic_curmode==IEEE80211_MODE_11AC);
  ic.ic_flags=(ic.ic_flags&~(uint32_t)(IEEE80211_F_HTON|IEEE80211_F_VHTON))|(ht?IEEE80211_F_HTON:0U)|(vht?IEEE80211_F_VHTON:0U);
 }
-bool RTWUSBController::supports88Band(bool five) const{return (rtw_usb_wifi_profile_allowed_bands(profile_)&(five?2U:1U))&&r88BoardKnown_&&r88Core_.board.features_valid&&r88Core_.board.rf_paths>=1&&r88Core_.board.rf_paths<=(family_==RTW_WIFI_RTL8821CU?1:2)&&(five||r88Core_.board.rf_paths!=0);}
+bool RTWUSBController::supports88Band(bool five) const{return (rtw_usb_wifi_profile_allowed_bands(profile_)&(five?2U:1U))&&r88BoardKnown_&&r88Core_.board.features_valid&&r88Core_.board.rf_paths>=1&&r88Core_.board.rf_paths<=(1)&&(five||r88Core_.board.rf_paths!=0);}
 bool RTWUSBController::permits88Channel(uint8_t ch) const{
  /* Verified board/RFE and profile band gates precede this station geometry.
   * All5GHz discovery remains passive; DFS is initially HT20-only. */
@@ -302,7 +302,7 @@ bool RTWUSBController::accepts88ReceiveRate(const rtw_rx_packet&p) const{
  if(!uses88HighThroughput()||p.bandwidth_code>r88RX_.current_width)return false;
  const unsigned physical=r88Core_.board.features_valid?r88Core_.board.active_rf_paths:r88Core_.board.rf_paths;
  const unsigned receive=r88RX_.rf_paths;
- if(!receive||receive>physical||receive>(family_==RTW_WIFI_RTL8821CU?1U:2U))return false;
+ if(!receive||receive>physical||receive>(1U))return false;
  if(p.rate_index<28)return p.bandwidth_code<=1&&p.rate_index<12U+8U*receive;
  if(p.rate_index<44||!r88Rates_.vht||r88Channel_<=14||p.rate_index>=44U+10U*receive)return false;
  return p.bandwidth_code||((p.rate_index-44U)%10U)!=9U;

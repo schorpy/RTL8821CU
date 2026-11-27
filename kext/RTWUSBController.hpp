@@ -147,19 +147,13 @@ private:
     uint64_t diagnosticPublicationGeneration_ = 0, diagnosticPublicationMonotonicMS_ = 0;
     const rtw_usb_wifi_profile *profile_ = nullptr;
     rtw_wifi_family family_ = RTW_WIFI_UNKNOWN;
-#include "RTW8812BackendMembers.inc"
 #include "RTW88BackendMembers.inc"
-#include "RTW8192DUBackendMembers.inc"
-#include "RTW8192FUBackendMembers.inc"
-#include "RTW8710BUBackendMembers.inc"
-#include "RTW8723BUBackendMembers.inc"
     rtw_8814au acCore_{};
     void *acPHYStorage_ = nullptr;
     size_t acPHYSize_ = 0;
     rtw_8814au_rate_config acRateConfig_{};
     bool acMediaConnected_ = false, acRateReady_ = false;
     uint8_t acRSSI_ = 0, acChannel_ = 0;
-#include "RTW8814RecoveryMembers.inc"
 #include "RTWFamilyRecoveryMembers.inc"
     device device_{};
     IOEthernetInterface *netif_ = nullptr;
