@@ -23,3 +23,4 @@ __pycache__/
 
 # AirLayer build output
 /airlayer/Build/
+/tools/rtwradio
