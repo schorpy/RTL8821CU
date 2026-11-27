@@ -41,7 +41,7 @@ product, group, products, phase, linkage, signing = map(uid, ['product', 'main-g
 linkage_script = '/usr/bin/python3 "$PROJECT_DIR/scripts/check-kext-linkage.py" "$TARGET_BUILD_DIR/$EXECUTABLE_PATH"\n'
 signing_script = (
     'set -euo pipefail\n'
-    'source "$PROJECT_DIR/app/signing.sh"\n'
+    'source "$PROJECT_DIR/scripts/signing.sh"\n'
     'rtw_sign_kext "$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME"\n'
 )
 objects += [
@@ -50,7 +50,7 @@ objects += [
     f'{group} = {{isa=PBXGroup; children=({",".join(refs)},{products},); sourceTree="<group>";}};',
     f'{phase} = {{isa=PBXSourcesBuildPhase; buildActionMask=2147483647; files=({",".join(builds)},); runOnlyForDeploymentPostprocessing=0;}};',
     f'{linkage} = {{isa=PBXShellScriptBuildPhase; buildActionMask=2147483647; files=(); inputPaths=("$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",); outputPaths=(); alwaysOutOfDate=1; name="Check driver linkage"; runOnlyForDeploymentPostprocessing=0; shellPath=/bin/sh; shellScript={quote(linkage_script)};}};',
-    f'{signing} = {{isa=PBXShellScriptBuildPhase; buildActionMask=2147483647; files=(); inputPaths=("$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)","$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)","$(PROJECT_DIR)/app/signing.sh",); outputPaths=(); alwaysOutOfDate=1; name="Require ad-hoc signature"; runOnlyForDeploymentPostprocessing=0; shellPath=/bin/bash; shellScript={quote(signing_script)};}};',
+    f'{signing} = {{isa=PBXShellScriptBuildPhase; buildActionMask=2147483647; files=(); inputPaths=("$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)","$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)","$(PROJECT_DIR)/scripts/signing.sh",); outputPaths=(); alwaysOutOfDate=1; name="Require ad-hoc signature"; runOnlyForDeploymentPostprocessing=0; shellPath=/bin/bash; shellScript={quote(signing_script)};}};',
     f'{target} = {{isa=PBXNativeTarget; buildConfigurationList={uid("target-configs")}; buildPhases=({phase},{linkage},{signing},); buildRules=(); dependencies=(); name=TahoeRealtekWiFi; productName=TahoeRealtekWiFi; productReference={product}; productType="com.apple.product-type.kernel-extension";}};',
     f'{project} = {{isa=PBXProject; attributes={{LastUpgradeCheck=2600;}}; buildConfigurationList={uid("project-configs")}; compatibilityVersion="Xcode 14.0"; developmentRegion=en; knownRegions=(en,Base); mainGroup={group}; productRefGroup={products}; projectDirPath=""; projectRoot=""; targets=({target},);}};',
 ]

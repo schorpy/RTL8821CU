@@ -1,11 +1,11 @@
 #!/bin/bash
-# Build the kext, menu-bar app and tests; does not install or load the kext.
-# macOS: double-click or run ./build.command [--all|--kext|--app|--pkg|--tests]
+# Build TahoeRealtekWiFi.kext (RTL8821CU); does not install or load it.
+# macOS: double-click or run ./build.command [--kext]
 # To disable network access: RTW_OFFLINE=1 ./build.command --kext
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-source "$ROOT/app/signing.sh"
+source "$ROOT/scripts/signing.sh"
 rtw_require_adhoc_identity
 RELEASE="$ROOT/Release"
 SDK="$ROOT/MacKernelSDK"
@@ -16,21 +16,15 @@ DERIVED="$RELEASE/.DerivedData"
 PRODUCT="$DERIVED/Build/Products/Release/TahoeRealtekWiFi.kext"
 OUTPUT="$RELEASE/TahoeRealtekWiFi.kext"
 LOG_KEXT="$RELEASE/build-kext.log"
-LOG_APP="$RELEASE/build-app.log"
-LOG_TESTS="$RELEASE/build-and-test.log"
-MODE="${1:---all}"
+MODE="${1:---kext}"
 
 mkdir -p "$RELEASE"
 
 usage() {
   cat <<'HELP'
-TahoeRealtekWiFi - development build (does not install drivers)
-  ./build.command           Build the kext, app and tests; write products to Release/
-  ./build.command --all     Same as above
-  ./build.command --kext    Build only the kext and copy it to Release/
-  ./build.command --app     Build only the app and copy it to Release/
-  ./build.command --pkg     Build the app and create its .pkg installer (no kext)
-  ./build.command --tests   Build the core/tests; also check the app and helper on macOS
+TahoeRealtekWiFi (RTL8821CU) - build the Wi-Fi kext (does not install it)
+  ./build.command           Build the kext and copy it to Release/
+  ./build.command --kext    Same as above
   ./build.command --help    Show this help
 
 Kext requirements: Intel Mac, full Xcode, git, and Internet access only when
@@ -38,8 +32,8 @@ MacKernelSDK is missing. A pinned revision of the Acidanthera SDK is obtained
 in MacKernelSDK/ (ignored by Git).
 Use RTW_OFFLINE=1 to disable automatic dependency downloads.
 
-The generated kext is experimental and ad-hoc signed. The package targets Intel
-Ventura 13, Sonoma 14, Sequoia 15 and Tahoe 26; each OS needs hardware validation.
+The generated kext is experimental and ad-hoc signed. It targets Intel
+macOS Tahoe 26 with the AirLayer; each OS needs hardware validation.
 Ad-hoc signing does not replace the certificate/consent required to load kexts
 on macOS installations with default security policies.
 This command does not install, load or change SIP/AMFI.
@@ -226,50 +220,10 @@ compile_kext() {
 
 }
 
-compile_app() {
-  bash "$ROOT/app/build.command" "$RELEASE"
-}
-
-compile_tests() {
-  printf '%s\n' 'TahoeRealtekWiFi - suites CMake (sem kext)'
-  bash "$ROOT/scripts/build-and-test.sh"
-}
-
 case "$MODE" in
-  --pkg|pkg)
-    bash "$ROOT/app/package.command"
-    ;;
   --help|-h|help) usage ;;
-  --tests|tests)
-    run_logged "$LOG_TESTS" compile_tests
-    ;;
   --kext|kext)
     run_logged "$LOG_KEXT" compile_kext
-    ;;
-  --app|app)
-    compile_app
-    ;;
-  --all|all)
-    # Even if the kext fails, try building the app independently of MacKernelSDK.
-    local_kext_status=0
-    local_app_status=0
-    # Fresh shell processes preserve errexit inside each stage. Calling a
-    # function on the left of "||" disables errexit in its nested functions.
-    set +e
-    bash "$ROOT/build.command" --kext
-    local_kext_status=$?
-    bash "$ROOT/build.command" --app
-    local_app_status=$?
-    set -e
-    if [[ "$local_kext_status" -ne 0 || "$local_app_status" -ne 0 ]]; then
-      printf '\n[ERROR] Failure(s): kext=%s app=%s. Check the logs in %s\n' \
-        "$local_kext_status" "$local_app_status" "$RELEASE" >&2
-      exit 1
-    fi
-    run_logged "$LOG_TESTS" compile_tests
-    printf '\n[OK] Kext at: %s\n' "$OUTPUT"
-    printf '[OK] App at: %s\n' "$RELEASE/Tahoe Wi-Fi USB.app"
-    printf '[OK] Logs: %s, %s and %s\n' "$LOG_KEXT" "$LOG_APP" "$LOG_TESTS"
     ;;
   *)
     usage >&2
