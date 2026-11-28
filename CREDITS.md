@@ -35,8 +35,32 @@ implementations. Credits include:
 Individual contributors, including Jes Sorensen and Larry Finger where credited
 by the imported files, retain their own notices. Exact upstream revisions,
 selected licenses, per-component attribution, and the distinction between
-imported code and reference-only material are documented in
-[docs/SOURCES.md](docs/SOURCES.md) and the `*-Upstream.json` files.
+imported code and reference-only material are recorded in the `*-Upstream.json`
+files under `src/` and in the original
+[TahoeRealtekWiFi](https://github.com/danielnmaldonado/TahoeRealtekWiFi)
+repository's `docs/SOURCES.md`.
+
+## Native macOS Wi-Fi and AirDrop (AirLayer)
+
+- [DrogaBox](https://github.com/DrogaBox), author of
+  [RTL8814Native](https://github.com/DrogaBox/RTL8814Native): the AirLayer
+  (`airlayer/`, `RTL88AirLayer.kext`, originally `RTL8814AirLayer`) that
+  presents the adapter to macOS as an Apple Wi-Fi card, the `rtlRadio*` radio
+  ABI design (`include/rtw/RTLRadioABI.h`), the IO80211 class layouts, and
+  the reverse engineering of the macOS IO80211 and AWDL stack that native
+  Wi-Fi and AirDrop rely on. GPL-2.0; see [airlayer/LICENSE](airlayer/LICENSE)
+  and [airlayer/README.md](airlayer/README.md) for the upstream commit and the
+  changes made here.
+
+## Bluetooth (RealtekBluetoothFirmware)
+
+- thegwchr: RealtekBluetoothFirmware (`bluetooth/`), a macOS port of Linux's
+  `drivers/bluetooth/btrtl.c`, with scaffolding from
+  [OpenIntelWireless/IntelBluetoothFirmware](https://github.com/OpenIntelWireless/IntelBluetoothFirmware).
+  GPL-2.0-or-later; see [bluetooth/LICENSE](bluetooth/LICENSE). Version 1.0.2
+  is imported here (its original repository is no longer online) with
+  RTL8821CU combo fixes.
+- Realtek Corporation, for the Bluetooth firmware images under `bluetooth/fw/`.
 
 ## Other upstream contributors (not Linux-derived)
 
@@ -51,7 +75,7 @@ imported code and reference-only material are documented in
 - [Acidanthera/MacKernelSDK](https://github.com/acidanthera/MacKernelSDK):
   the pinned macOS kernel build SDK fetched during compilation, not bundled
   into this repository.
-- Apple: macOS frameworks, AppKit and SF Symbols as identified in the app.
+- Apple: macOS kernel frameworks (IOKit, IO80211Family) the kexts build against.
 
 ## Lilu dependency status
 
@@ -74,8 +98,8 @@ separate firmware redistribution terms. Refer to:
 - [vendor/wireless-regdb/LICENSE](vendor/wireless-regdb/LICENSE)
 - [firmware/urtwn-license](firmware/urtwn-license) and
   [firmware/LICENCE.rtlwifi_firmware.txt](firmware/LICENCE.rtlwifi_firmware.txt)
-- Component-specific license files under `src/`, with the full provenance in
-  [docs/SOURCES.md](docs/SOURCES.md).
+- [airlayer/LICENSE](airlayer/LICENSE) and [bluetooth/LICENSE](bluetooth/LICENSE)
+- Component-specific license files and `*-Upstream.json` provenance under `src/`.
 
 This acknowledgement file is a directory of credits, not a relicensing
 statement or a claim of authorship over upstream code.
