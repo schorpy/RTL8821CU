@@ -2332,6 +2332,17 @@ IOReturn RTWUSBController::radioNotReady(const char *request) {
     return kIOReturnNotReady;
 }
 
+/* The radio is up: an earlier refusal (typically AWDL tuning before macOS
+ * turned Wi-Fi on) is history. Keep the last reason, marked as resolved. */
+void RTWUSBController::radioStarted() {
+    if (!radioNotReadyText_[0]) return;
+    char text[240];
+    snprintf(text, sizeof(text), "radio started; earlier: %s", radioNotReadyText_);
+    radioNotReadyText_[0] = 0;
+    setProperty("RTWRadioNotReady", text);
+    publishDiagnostics();
+}
+
 IOReturn RTWUSBController::radioScanStart(const uint32_t *channels, const uint32_t *count) {
     if (!attached_ || !present_ || sleeping_ || usbError_ != kIOReturnSuccess)
         return radioNotReady("scan");

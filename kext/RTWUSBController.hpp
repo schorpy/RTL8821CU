@@ -314,6 +314,7 @@ private:
     void publishDiagnosticCounter(const char *, uint64_t);
     void publishDiagnostics();
     IOReturn radioNotReady(const char *request);
+    void radioStarted();
     char radioNotReadyText_[200]{};
     uint32_t radioNotReadyCount_ = 0;
     void publishRateControlDiagnostics();

@@ -124,7 +124,7 @@ int RTWUSBController::start88(){
  e=rtw88_station_initialize(&r88Station_,&r88MAC_,r88RadioState,this,station88MAC());if(e)goto fail;
  ic.ic_bss->ni_chan=ic.ic_ibss_chan;e=set88Channel((uint8_t)ieee80211_chan2ieee(&ic,ic.ic_ibss_chan),false);if(e)goto fail;
  familyRecovery_.diag.stage=rtw::StationRecovery::RX;e=busInitialize(this);if(e)goto fail;familyRecovery_.diag.stage=rtw::StationRecovery::Start;e=send88Startup();if(e)goto fail;e=coex88Start();if(e)goto fail;
- ifq_clr_oactive(&ifp.if_snd);ifp.if_flags|=IFF_RUNNING;e=ic.ic_newstate(&ic,IEEE80211_S_SCAN,-1);if(e)goto fail;radioReady_=true;if(radioAwdlPort_)(void)apply88AwdlPort(true);led88(true);finishFamilyStart();return 0;
+ ifq_clr_oactive(&ifp.if_snd);ifp.if_flags|=IFF_RUNNING;e=ic.ic_newstate(&ic,IEEE80211_S_SCAN,-1);if(e)goto fail;radioReady_=true;if(radioAwdlPort_)(void)apply88AwdlPort(true);led88(true);radioStarted();finishFamilyStart();return 0;
 fail:failFamilyStart(e);stop88();if(!familyRecovery_.transient(e))core_.core_error=e;return e;
 }
 void RTWUSBController::remember88Authority(bool complete){

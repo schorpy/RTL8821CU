@@ -141,7 +141,9 @@ which happens when macOS turns Wi-Fi on and asks for the first scan. Check:
    ```
 
    `RTWRadioNotReady` names the request that was refused and the state that
-   caused it (for example `sleeping 1`). Please include it in an issue,
+   caused it (for example `sleeping 1`). A value starting with
+   `radio started; earlier:` is fine: the radio came up after that refusal
+   (AirDrop asks before macOS turns Wi-Fi on at boot). Please include it in an issue,
    together with the AirLayer log:
    `ioreg -l -w0 | grep '"RTLAirLayerLog"' | head -1 | tr ',' '\n' | tail -40`
 
