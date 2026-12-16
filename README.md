@@ -137,13 +137,14 @@ which happens when macOS turns Wi-Fi on and asks for the first scan. Check:
 4. Why the driver refuses to start the radio, if it does:
 
    ```
-   ioreg -rc RTWUSBController -l -w0 | grep -E 'RTWRadioNotReady|RTWDiag(Attached|Present|Sleeping|Running|CoreError|UserRadioDisabled)'
+   ioreg -rc RTWUSBController -l -w0 | grep -E 'RTWRadioNotReady|RTWRadioStartFailed|RTWDiag(Attached|Present|Sleeping|Running|CoreError|UserRadioDisabled)'
    ```
 
    `RTWRadioNotReady` names the request that was refused and the state that
    caused it (for example `sleeping 1`). A value starting with
    `radio started; earlier:` is fine: the radio came up after that refusal
-   (AirDrop asks before macOS turns Wi-Fi on at boot). Please include it in an issue,
+   (AirDrop asks before macOS turns Wi-Fi on at boot). `RTWRadioStartFailed`, if present, names
+   the radio start step that failed and the board values involved. Please include it in an issue,
    together with the AirLayer log:
    `ioreg -l -w0 | grep '"RTLAirLayerLog"' | head -1 | tr ',' '\n' | tail -40`
 

@@ -107,25 +107,40 @@ int RTWUSBController::attach88(){
  memcpy(ifp.if_xname,device_.dv_xname,IFNAMSIZ);if_attach(&ifp);ieee80211_ifattach(&ifp,this);ic.ic_updateslot=update88EDCA;ic.ic_updateedca=update88EDCA;ic.ic_update_chw=update88Width;ic.ic_ampdu_rx_start=ampduRXStart;ic.ic_ampdu_rx_stop=ampduRXStop;ic.ic_ampdu_tx_start=ampduTXStart;ic.ic_ampdu_tx_stop=ampduTXStop;
  core_.sc_newstate=ic.ic_newstate;ic.ic_newstate=stateTransition;refresh88Modes();ieee80211_media_init(&ifp);refresh88Modes();setProperty("RTW88RFPaths",(unsigned long long)r88Core_.board.rf_paths,8);setProperty("RTW88Cut",(unsigned long long)r88Core_.board.cut,8);setProperty("RTW88RFE",(unsigned long long)r88Core_.board.rfe_option,8);return 0;
 }
+/* Which radio start step failed, with the board values that differ between
+ * dongles. Published as RTWRadioStartFailed and logged; a user report then
+ * names the step without a debug build. */
+void RTWUSBController::report88StartFailure(const char*step,int error){
+ const uint8_t*m=station88MAC();const auto&b=r88Core_.board;const auto&ic=core_.sc_ic;
+ char text[240];
+ snprintf(text,sizeof(text),"%s failed: error %d (fw last %d) | mac %02x:%02x:%02x:xx:xx:xx%s | chan %u | rfe %u cut %u paths %u/%u plan 0x%02x cc %c%c | usb out %u",
+  step,error,r88Core_.firmware.last_error,m[0],m[1],m[2],(m[0]&1)?" multicast!":"",
+  ic.ic_ibss_chan?(unsigned)ieee80211_chan2ieee(const_cast<ieee80211com*>(&ic),ic.ic_ibss_chan):0U,
+  b.rfe_option,b.cut,b.rf_paths,b.active_rf_paths,b.channel_plan,
+  b.country_code[0]>=32&&b.country_code[0]<127?b.country_code[0]:'?',b.country_code[1]>=32&&b.country_code[1]<127?b.country_code[1]:'?',
+  (unsigned)endpoints_.num_bulk_out);
+ setProperty("RTWRadioStartFailed",text);
+ IOLog("TahoeRealtekWiFi: radio start %s\n",text);
+}
 int RTWUSBController::start88(){
     const int lifecycle=beginFamilyStart();if(lifecycle)return lifecycle;
 
  auto&ic=core_.sc_ic;auto&ifp=ic.ic_if;if(!r88BoardKnown_||!r88Storage_||!ic.ic_bss||ic.ic_opmode!=IEEE80211_M_STA||ioError(this))return ENXIO;
  if(r88Core_.firmware.powered||r88Core_.firmware.firmware_running)return EBUSY;
  refresh88Modes();radioReady_=r88Media_=r88RateReady_=r88RSSIValid_=false;r88Rates_={};r88Operating_={};r88Channel_=r88RSSI_=0;core_.core_error=0;
- int e=allocateTransfers();if(e)goto fail;e=bootstrap88(true);if(e)goto fail;
+ const char*step="transfers";int e=allocateTransfers();if(e)goto fail;step="firmware boot";e=bootstrap88(true);if(e)goto fail;
  {rtw88_usb_speed speed=rxPipe_->getSpeed()>=kUSBHostConnectionSpeedSuper?RTW88_USB_SUPER_SPEED:rxPipe_->getSpeed()==kUSBHostConnectionSpeedHigh?RTW88_USB_HIGH_SPEED:RTW88_USB_FULL_SPEED;
-  e=rtw88_mac_initialize(&r88MAC_,&r88Core_.firmware,endpoints_.num_bulk_out,speed);if(e)goto fail;}
- e=rtw88_phy_load_boot_tables(&r88PHY_,&r88Core_,&r88MAC_);if(e)goto fail;
- e=rtw88_phy_radio_initialize(&r88PHY_,r88Storage_,RTW88_PHY_RADIO_SCRATCH_BYTES,RTW88_PHY_REGD_WORLD);if(e)goto fail;
- e=rtw88_phy_radio_set_h2c_sequence(&r88PHY_,&r88PacketSequence_);if(e)goto fail;
+  step="mac init";e=rtw88_mac_initialize(&r88MAC_,&r88Core_.firmware,endpoints_.num_bulk_out,speed);if(e)goto fail;}
+ step="phy tables";e=rtw88_phy_load_boot_tables(&r88PHY_,&r88Core_,&r88MAC_);if(e)goto fail;
+ step="radio init";e=rtw88_phy_radio_initialize(&r88PHY_,r88Storage_,RTW88_PHY_RADIO_SCRATCH_BYTES,RTW88_PHY_REGD_WORLD);if(e)goto fail;
+ step="h2c sequence";e=rtw88_phy_radio_set_h2c_sequence(&r88PHY_,&r88PacketSequence_);if(e)goto fail;
  r88RX_={family_,r88Core_.board.active_rf_paths,r88Core_.board.rfe_option,0,0,0};
  
- e=rtw88_station_initialize(&r88Station_,&r88MAC_,r88RadioState,this,station88MAC());if(e)goto fail;
- ic.ic_bss->ni_chan=ic.ic_ibss_chan;e=set88Channel((uint8_t)ieee80211_chan2ieee(&ic,ic.ic_ibss_chan),false);if(e)goto fail;
- familyRecovery_.diag.stage=rtw::StationRecovery::RX;e=busInitialize(this);if(e)goto fail;familyRecovery_.diag.stage=rtw::StationRecovery::Start;e=send88Startup();if(e)goto fail;e=coex88Start();if(e)goto fail;
- ifq_clr_oactive(&ifp.if_snd);ifp.if_flags|=IFF_RUNNING;e=ic.ic_newstate(&ic,IEEE80211_S_SCAN,-1);if(e)goto fail;radioReady_=true;if(radioAwdlPort_)(void)apply88AwdlPort(true);led88(true);radioStarted();finishFamilyStart();return 0;
-fail:failFamilyStart(e);stop88();if(!familyRecovery_.transient(e))core_.core_error=e;return e;
+ step="station init";e=rtw88_station_initialize(&r88Station_,&r88MAC_,r88RadioState,this,station88MAC());if(e)goto fail;
+ step="first channel";ic.ic_bss->ni_chan=ic.ic_ibss_chan;e=set88Channel((uint8_t)ieee80211_chan2ieee(&ic,ic.ic_ibss_chan),false);if(e)goto fail;
+ familyRecovery_.diag.stage=rtw::StationRecovery::RX;step="rx start";e=busInitialize(this);if(e)goto fail;familyRecovery_.diag.stage=rtw::StationRecovery::Start;step="startup commands";e=send88Startup();if(e)goto fail;step="bt coexistence";e=coex88Start();if(e)goto fail;
+ ifq_clr_oactive(&ifp.if_snd);ifp.if_flags|=IFF_RUNNING;step="scan state";e=ic.ic_newstate(&ic,IEEE80211_S_SCAN,-1);if(e)goto fail;radioReady_=true;if(radioAwdlPort_)(void)apply88AwdlPort(true);led88(true);radioStarted();finishFamilyStart();return 0;
+fail:report88StartFailure(step,e);failFamilyStart(e);stop88();if(!familyRecovery_.transient(e))core_.core_error=e;return e;
 }
 void RTWUSBController::remember88Authority(bool complete){
  r88AuthorityBus_=r88Core_.firmware.bus;r88AuthorityRaw_=r88Core_.raw_bus;
