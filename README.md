@@ -122,6 +122,29 @@ Keep a known-good EFI to fall back to while testing.
 | `rtlawdl_ratemax=2` | cap AirDrop data at 24 Mb/s (more robust at a distance) |
 | `rtlairtrust=<build>` | start the AirLayer on a macOS build not yet in its validated list |
 
+## Troubleshooting
+
+**No networks, LED stays off.** The LED lights up when the radio starts,
+which happens when macOS turns Wi-Fi on and asks for the first scan. Check:
+
+1. Wi-Fi is on: `networksetup -getairportpower enX` (enX = the Wi-Fi port
+   from `networksetup -listallhardwareports`).
+2. The boot-args are really active (`sysctl kern.bootargs`). If your config
+   has them but this doesn't, list `boot-args` under `NVRAM` → `Delete` and
+   reset NVRAM once.
+3. The original "Tahoe Wi-Fi USB" app is **not** installed: its helper
+   talks to the driver directly and conflicts with the AirLayer.
+4. Why the driver refuses to start the radio, if it does:
+
+   ```
+   ioreg -rc RTWUSBController -l -w0 | grep -E 'RTWRadioNotReady|RTWDiag(Attached|Present|Sleeping|Running|CoreError|UserRadioDisabled)'
+   ```
+
+   `RTWRadioNotReady` names the request that was refused and the state that
+   caused it (for example `sleeping 1`). Please include it in an issue,
+   together with the AirLayer log:
+   `ioreg -l -w0 | grep '"RTLAirLayerLog"' | head -1 | tr ',' '\n' | tail -40`
+
 ## Origin
 
 This repo is cut down from

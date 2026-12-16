@@ -313,6 +313,9 @@ private:
     void updateFirmwareRSSI(const rtw_rx_packet &, int, unsigned);
     void publishDiagnosticCounter(const char *, uint64_t);
     void publishDiagnostics();
+    IOReturn radioNotReady(const char *request);
+    char radioNotReadyText_[200]{};
+    uint32_t radioNotReadyCount_ = 0;
     void publishRateControlDiagnostics();
     void publishScanDiagnostics();
     void publishWpaDiagnostics();

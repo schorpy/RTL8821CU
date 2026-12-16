@@ -2313,9 +2313,28 @@ void RTWUSBController::radioChannels(struct rtl_radio_chan *out, uint32_t *count
     if (count) *count = filled;
 }
 
+/* Why a radio request was refused as not ready. Published (RTWRadioNotReady,
+ * plus the RTWDiag* state flags) and logged only when the reason changes, so a
+ * user report shows the cause without a diagnostic tool. */
+IOReturn RTWUSBController::radioNotReady(const char *request) {
+    char text[200];
+    snprintf(text, sizeof(text),
+             "%s refused: attached %d present %d sleeping %d usbError 0x%x coreError %d running %d phy %d mac %d",
+             request, attached_ ? 1 : 0, present_ ? 1 : 0, sleeping_ ? 1 : 0, (unsigned)usbError_,
+             core_.core_error, running_ ? 1 : 0, r88PHY_.tables_loaded ? 1 : 0, r88MAC_.mac_ready ? 1 : 0);
+    if (strncmp(text, radioNotReadyText_, sizeof(radioNotReadyText_))) {
+        strlcpy(radioNotReadyText_, text, sizeof(radioNotReadyText_));
+        ++radioNotReadyCount_;
+        setProperty("RTWRadioNotReady", text);
+        IOLog("TahoeRealtekWiFi: %s\n", text);
+        publishDiagnostics();
+    }
+    return kIOReturnNotReady;
+}
+
 IOReturn RTWUSBController::radioScanStart(const uint32_t *channels, const uint32_t *count) {
     if (!attached_ || !present_ || sleeping_ || usbError_ != kIOReturnSuccess)
-        return kIOReturnNotReady;
+        return radioNotReady("scan");
     if (rxRecovery_.pending) return kIOReturnBusy;
     /* The ABI's restricted channel list is a milestone-2 refinement; a full
      * plan scan is always legal per the ABI (restricted lists only narrow it). */
@@ -2456,7 +2475,7 @@ IOReturn RTWUSBController::radioJoin(struct rtl_radio_join *join) {
         return kIOReturnUnsupported;
     }
     if (!attached_ || !present_ || sleeping_ || usbError_ != kIOReturnSuccess)
-        return kIOReturnNotReady;
+        return radioNotReady("join");
     userRadioDisabled_ = false;
     quiesce(true);
     if (join->has_pmk) {
@@ -2725,7 +2744,7 @@ IOReturn RTWUSBController::radioSetChannel(const uint32_t *channel) {
     if (!ch || !permits88Channel(ch)) return kIOReturnBadArgument;
     if (!attached_ || !present_ || sleeping_ || usbError_ != kIOReturnSuccess ||
         core_.core_error)
-        return kIOReturnNotReady;
+        return radioNotReady("set channel");
     auto &ic = core_.sc_ic;
     if (ic.ic_state == IEEE80211_S_SCAN || ic.ic_state == IEEE80211_S_AUTH ||
         ic.ic_state == IEEE80211_S_ASSOC || ic.ic_state == IEEE80211_S_RUN)
@@ -2738,7 +2757,7 @@ IOReturn RTWUSBController::radioSetChannel(const uint32_t *channel) {
     const int recovery = recoverFamilyForControl();
     if (recovery) return fromErrno(recovery);
     if (core_.core_error || !r88PHY_.tables_loaded || !r88MAC_.mac_ready)
-        return kIOReturnNotReady;
+        return radioNotReady("set channel (radio up)");
     const int error = set88Channel(ch, false);
     if (error) return fromErrno(error);
     radioIdleChannel_ = ch;
