@@ -79,7 +79,19 @@ int rtw88_boot_parse_board(rtw88_boot_context*c,const uint8_t*b,size_t n){rtw88_
  board.package_type=(uint8_t)(f==RTW_WIFI_RTL8821CU&&((b[0xca]&32U)!=0));board.rfe_btg=(uint8_t)(f==RTW_WIFI_RTL8821CU&&(board.rfe_option==2||board.rfe_option==4));board.crystal_cap=erased_zero(f==RTW_WIFI_RTL8822CU?(uint8_t)(b[0xb9]&127U):b[0xb9]);board.channel_plan=b[0xb8]==255?0x7f:b[0xb8];board.country_code[0]=b[0xcb];board.country_code[1]=b[0xcc];board.rf_board_option=erased_zero(b[0xc1]);board.bt_setting=b[0xc3];board.share_ant=(board.bt_setting&1U)!=0;board.btcoex=(board.rf_board_option&0xe0U)==0x20U;board.regd=b[0xc1]&7U;board.usb_mode_switch=(uint8_t)(f!=RTW_WIFI_RTL8821CU&&(b[6]&128U));
  if(f!=RTW_WIFI_RTL8822CU){board.pa_type_2g=board.pa_type_5g=erased_zero(b[0xbc]);board.lna_type_2g=erased_zero(b[0xbd]);board.lna_type_5g=erased_zero(b[0xbf]);board.thermal_meter[0]=board.thermal_meter_k=b[0xba];}else{board.thermal_meter[0]=b[0xd0];board.thermal_meter[1]=b[0xd1];board.thermal_meter_k=(uint8_t)(((unsigned)b[0xd0]+b[0xd1])>>1U);board.power_track_type=(uint8_t)(b[0xc8]>>4U);}
  board.ext_pa_2g=(board.pa_type_2g&16U)!=0;board.ext_pa_5g=(board.pa_type_5g&1U)!=0;board.ext_lna_2g=(board.lna_type_2g&8U)!=0;board.ext_lna_5g=(board.lna_type_5g&8U)!=0;
- if(f==RTW_WIFI_RTL8821CU){board.tx_bb_swing_setting_2g=erased_zero(b[0xc6]);board.tx_bb_swing_setting_5g=erased_zero(b[0xc7]);}memcpy(board.txpwr_idx_table,b+0x10,sizeof(board.txpwr_idx_table));if(f==RTW_WIFI_RTL8821CU&&(board.rfe_option==2||board.rfe_option==4))memcpy(board.txpwr_idx_table[0],board.txpwr_idx_table[1],18);c->board=board;c->board_valid=1;return 0;}
+ if(f==RTW_WIFI_RTL8821CU){board.tx_bb_swing_setting_2g=erased_zero(b[0xc6]);board.tx_bb_swing_setting_5g=erased_zero(b[0xc7]);}memcpy(board.txpwr_idx_table,b+0x10,sizeof(board.txpwr_idx_table));if(f==RTW_WIFI_RTL8821CU&&(board.rfe_option==2||board.rfe_option==4))memcpy(board.txpwr_idx_table[0],board.txpwr_idx_table[1],18);
+ /* Blank EEPROM power bases (0xff, above the chip maximum) made radio init
+  * refuse with EINVAL on some RTL8821CU dongles (channel plan 0x7f, empty
+  * country code). Use Realtek's defaults for erased entries, as its own
+  * driver does (EEPROM_DEFAULT_24G_INDEX 0x2D, EEPROM_DEFAULT_5G_INDEX 0x2A);
+  * Linux rtw88 would clamp them to the maximum instead. Per path: 2.4 GHz
+  * CCK bases 0-5 and BW40 bases 6-10, 5 GHz BW40 bases 18-31. Differential
+  * nibbles are left alone (0xff is a valid -1 there). Other out-of-range
+  * values still fail the radio init check. */
+ if(f==RTW_WIFI_RTL8821CU){unsigned n=0;for(unsigned path=0;path<board.rf_paths&&path<4;path++){uint8_t*t=board.txpwr_idx_table[path];
+  for(unsigned i=0;i<11;i++)if(t[i]==0xffU){t[i]=0x2dU;n++;}for(unsigned i=18;i<32;i++)if(t[i]==0xffU){t[i]=0x2aU;n++;}}
+  board.power_defaults=(uint8_t)(n>255U?255U:n);}
+ c->board=board;c->board_valid=1;return 0;}
 int rtw88_boot_read_board(rtw88_boot_context*c,uint8_t*scratch,size_t size){rtw88_efuse_geometry g;uint32_t bank=0,ldo=0,control=0;unsigned at,saved_bank=0,saved_ldo=0;int e=0,cleanup;if(!valid(c)||!scratch||size<RTW88_EFUSE_SCRATCH_BYTES||overlap(c,sizeof(*c),scratch,RTW88_EFUSE_SCRATCH_BYTES))return EINVAL;c->board_valid=0;if(!c->firmware.identified||!c->firmware.powered||!c->firmware.firmware_running)return ENXIO;if(c->firmware.last_error)return c->firmware.last_error;TRY(rtw88_boot_geometry(c->firmware.family,&g));TRY(rd(c,0x34,4,&bank));saved_bank=1;if(c->firmware.family==RTW_WIFI_RTL8822CU){TRY(rd(c,0x29,1,&ldo));saved_ldo=1;TRY(wr(c,0x29,1,ldo&~1U));TRY(wr(c,0x34,4,bank&~0x300U));}else TRY(wr(c,0x34,4,bank&~(0x80000000U|0x300U)));
  TRY(rd(c,0x30,4,&control));for(at=0;at<g.physical_bytes;at++){control=(control&~(0x80000000U|0x3ff00U|255U))|((uint32_t)at<<8U);TRY(wr(c,0x30,4,control));TRY(poll(c,0x30,4,BIT(31),BIT(31),10,1000));TRY(rd(c,0x30,4,&control));scratch[at]=(uint8_t)control;}
  TRY(rtw88_boot_decode_efuse(c->firmware.family,scratch,g.physical_bytes,c->board.logical,g.logical_bytes));TRY(rtw88_boot_parse_board(c,c->board.logical,g.logical_bytes));memcpy(c->physical,scratch,g.physical_bytes);c->physical_valid=1;

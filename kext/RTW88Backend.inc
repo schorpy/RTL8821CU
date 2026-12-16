@@ -105,7 +105,7 @@ int RTWUSBController::attach88(){
  }
  ic.ic_ibss_chan=&ic.ic_channels[supports88Band(false)?1:36];ifp.if_softc=&core_;ifp.if_flags=IFF_BROADCAST|IFF_SIMPLEX|IFF_MULTICAST;ifp.if_ioctl=ioctl88;ifp.if_start=rtwn_start;ifp.if_watchdog=watchdog88;
  memcpy(ifp.if_xname,device_.dv_xname,IFNAMSIZ);if_attach(&ifp);ieee80211_ifattach(&ifp,this);ic.ic_updateslot=update88EDCA;ic.ic_updateedca=update88EDCA;ic.ic_update_chw=update88Width;ic.ic_ampdu_rx_start=ampduRXStart;ic.ic_ampdu_rx_stop=ampduRXStop;ic.ic_ampdu_tx_start=ampduTXStart;ic.ic_ampdu_tx_stop=ampduTXStop;
- core_.sc_newstate=ic.ic_newstate;ic.ic_newstate=stateTransition;refresh88Modes();ieee80211_media_init(&ifp);refresh88Modes();setProperty("RTW88RFPaths",(unsigned long long)r88Core_.board.rf_paths,8);setProperty("RTW88Cut",(unsigned long long)r88Core_.board.cut,8);setProperty("RTW88RFE",(unsigned long long)r88Core_.board.rfe_option,8);return 0;
+ core_.sc_newstate=ic.ic_newstate;ic.ic_newstate=stateTransition;refresh88Modes();ieee80211_media_init(&ifp);refresh88Modes();setProperty("RTW88RFPaths",(unsigned long long)r88Core_.board.rf_paths,8);setProperty("RTW88PowerDefaults",(unsigned long long)r88Core_.board.power_defaults,8);setProperty("RTW88Cut",(unsigned long long)r88Core_.board.cut,8);setProperty("RTW88RFE",(unsigned long long)r88Core_.board.rfe_option,8);return 0;
 }
 /* Which radio start step failed, with the board values that differ between
  * dongles. Published as RTWRadioStartFailed and logged; a user report then
@@ -113,12 +113,12 @@ int RTWUSBController::attach88(){
 void RTWUSBController::report88StartFailure(const char*step,int error){
  const uint8_t*m=station88MAC();const auto&b=r88Core_.board;const auto&ic=core_.sc_ic;
  char text[240];
- snprintf(text,sizeof(text),"%s failed: error %d (fw last %d) | mac %02x:%02x:%02x:xx:xx:xx%s | chan %u | rfe %u cut %u paths %u/%u plan 0x%02x cc %c%c | usb out %u",
+ snprintf(text,sizeof(text),"%s failed: error %d (fw last %d) | mac %02x:%02x:%02x:xx:xx:xx%s | chan %u | rfe %u cut %u paths %u/%u plan 0x%02x cc %c%c | usb out %u | power defaults %u",
   step,error,r88Core_.firmware.last_error,m[0],m[1],m[2],(m[0]&1)?" multicast!":"",
   ic.ic_ibss_chan?(unsigned)ieee80211_chan2ieee(const_cast<ieee80211com*>(&ic),ic.ic_ibss_chan):0U,
   b.rfe_option,b.cut,b.rf_paths,b.active_rf_paths,b.channel_plan,
   b.country_code[0]>=32&&b.country_code[0]<127?b.country_code[0]:'?',b.country_code[1]>=32&&b.country_code[1]<127?b.country_code[1]:'?',
-  (unsigned)endpoints_.num_bulk_out);
+  (unsigned)endpoints_.num_bulk_out,(unsigned)b.power_defaults);
  setProperty("RTWRadioStartFailed",text);
  IOLog("TahoeRealtekWiFi: radio start %s\n",text);
 }

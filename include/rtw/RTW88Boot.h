@@ -24,6 +24,8 @@ typedef struct {
  uint8_t thermal_meter[2],thermal_meter_k,power_track_type;
  uint8_t tx_bb_swing_setting_2g,tx_bb_swing_setting_5g,usb_mode_switch;
  uint8_t txpwr_idx_table[4][42];
+ /* Blank (0xff) transmit-power base entries replaced by Realtek's defaults. */
+ uint8_t power_defaults;
 } rtw88_board;
 /* Keep this object at a stable address after init: firmware.bus.cookie points
  * back to it. These are B/C contexts, never cast to an AU controller. */
