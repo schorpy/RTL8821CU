@@ -28,6 +28,7 @@ typedef struct {
     rtw88_fw_bus bus;
     uint8_t identified,powered,firmware_running,h2c_box;
     int last_error;
+    uint16_t last_poll;     /* register of the last wait that timed out (diagnostics) */
 } rtw88_fw_context;
 /* No bus operations. Header parsing is not a cryptographic authenticity check.
  * IMEM origin differs: RTL8822B=0, RTL8821C/8822C=0x30000. Limits are deliberately

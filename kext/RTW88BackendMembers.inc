@@ -48,6 +48,8 @@
     void report88StartFailure(const char*step,int error);
     void report88RadioFault(const char*what,int error,uint8_t ch);
     bool r88FaultReported_=false;
+    uint16_t r88BootLastPoll_=0;    /* firmware boot retry diagnostics */
+    unsigned r88BootRetries_=0;
     void ledWrite88(bool on);
     bool r88SMPSPending_=false,r88SMPSWaitingUSB_=false;
     uint8_t r88SMPSTag_=0,r88SMPSNextTag_=0,r88SMPSDesired_=0;

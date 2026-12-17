@@ -41,7 +41,7 @@ static int wr(rtw88_fw_context*c,uint16_t a,unsigned w,uint32_t v){return error(
 static int update(rtw88_fw_context*c,uint16_t a,unsigned w,uint32_t mask,uint32_t v){uint32_t old;int e=rd(c,a,w,&old);return e?e:wr(c,a,w,(old&~mask)|(v&mask));}
 static int poll(rtw88_fw_context*c,uint16_t a,unsigned w,uint32_t mask,uint32_t expected){
  unsigned j;uint32_t v;int e;for(j=0;j<1000U;j++){e=rd(c,a,w,&v);if(e)return e;if((v&mask)==expected)return 0;if(j<999U)c->bus.delay_us(c->bus.cookie,10);}
- return error(c,ETIMEDOUT);
+ c->last_poll=a;return error(c,ETIMEDOUT);
 }
 static int cpu(rtw88_fw_context*c,int enable){int e;if(enable){e=update(c,0x1d,1,1,1);return e?e:update(c,3,1,4,4);}e=update(c,3,1,4,0);return e?e:update(c,0x1d,1,1,0);}
 #define TRY(x) do {if((e=(x))!=0)goto fail;}while(0)

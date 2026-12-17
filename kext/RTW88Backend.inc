@@ -112,9 +112,9 @@ int RTWUSBController::attach88(){
  * names the step without a debug build. */
 void RTWUSBController::report88StartFailure(const char*step,int error){
  const uint8_t*m=station88MAC();const auto&b=r88Core_.board;const auto&ic=core_.sc_ic;
- char text[240];
- snprintf(text,sizeof(text),"%s failed: error %d (fw last %d) | mac %02x:%02x:%02x:xx:xx:xx%s | chan %u | rfe %u cut %u paths %u/%u plan 0x%02x cc %c%c | usb out %u | power defaults %u",
-  step,error,r88Core_.firmware.last_error,m[0],m[1],m[2],(m[0]&1)?" multicast!":"",
+ char text[300];
+ snprintf(text,sizeof(text),"%s failed: error %d (fw last %d, poll 0x%04x, boot retries %u) | mac %02x:%02x:%02x:xx:xx:xx%s | chan %u | rfe %u cut %u paths %u/%u plan 0x%02x cc %c%c | usb out %u | power defaults %u",
+  step,error,r88Core_.firmware.last_error,(unsigned)(r88Core_.firmware.last_poll?r88Core_.firmware.last_poll:r88BootLastPoll_),r88BootRetries_,m[0],m[1],m[2],(m[0]&1)?" multicast!":"",
   ic.ic_ibss_chan?(unsigned)ieee80211_chan2ieee(const_cast<ieee80211com*>(&ic),ic.ic_ibss_chan):0U,
   b.rfe_option,b.cut,b.rf_paths,b.active_rf_paths,b.channel_plan,
   b.country_code[0]>=32&&b.country_code[0]<127?b.country_code[0]:'?',b.country_code[1]>=32&&b.country_code[1]<127?b.country_code[1]:'?',
@@ -128,7 +128,16 @@ int RTWUSBController::start88(){
  auto&ic=core_.sc_ic;auto&ifp=ic.ic_if;if(!r88BoardKnown_||!r88Storage_||!ic.ic_bss||ic.ic_opmode!=IEEE80211_M_STA||ioError(this))return ENXIO;
  if(r88Core_.firmware.powered||r88Core_.firmware.firmware_running)return EBUSY;
  refresh88Modes();radioReady_=r88Media_=r88RateReady_=r88RSSIValid_=false;r88Rates_={};r88Operating_={};r88Channel_=r88RSSI_=0;core_.core_error=0;
- const char*step="transfers";int e=allocateTransfers();if(e)goto fail;step="firmware boot";e=bootstrap88(true);if(e)goto fail;
+ const char*step="transfers";int e=allocateTransfers();if(e)goto fail;step="firmware boot";e=bootstrap88(true);
+ /* A firmware boot that timed out is retried after a power-off, as
+  * Realtek's driver retries its download (reported: error 60 after a few
+  * connect/disconnect cycles on an older USB host; only a replug helped). */
+ for(unsigned attempt=1;e==ETIMEDOUT&&attempt<3&&!ioError(this);attempt++){
+  r88BootLastPoll_=r88Core_.firmware.last_poll;++r88BootRetries_;
+  (void)rtw88_boot_stop_checked(&r88Core_);IOSleep(100);e=bootstrap88(true);
+ }
+ if(!e&&r88BootRetries_){char t[96];snprintf(t,sizeof(t),"%u retries so far, last timed-out register 0x%04x",r88BootRetries_,(unsigned)r88BootLastPoll_);setProperty("RTWFirmwareBootRetries",t);}
+ if(e)goto fail;
  {rtw88_usb_speed speed=rxPipe_->getSpeed()>=kUSBHostConnectionSpeedSuper?RTW88_USB_SUPER_SPEED:rxPipe_->getSpeed()==kUSBHostConnectionSpeedHigh?RTW88_USB_HIGH_SPEED:RTW88_USB_FULL_SPEED;
   step="mac init";e=rtw88_mac_initialize(&r88MAC_,&r88Core_.firmware,endpoints_.num_bulk_out,speed);if(e)goto fail;}
  step="phy tables";e=rtw88_phy_load_boot_tables(&r88PHY_,&r88Core_,&r88MAC_);if(e)goto fail;
