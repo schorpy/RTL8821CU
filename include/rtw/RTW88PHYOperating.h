@@ -45,6 +45,11 @@ int rtw88_phy_radio_set_txrx_1ss(rtw88_phy_context*,int enabled);
 int rtw88_phy_radio_thermal_track(rtw88_phy_context*);
 rtw88_phy_radio_status rtw88_phy_radio_get_status(const rtw88_phy_context*);
 int rtw88_phy_radio_ready(const rtw88_phy_context*);
+/* After a plain retune back to the channel the radio was calibrated for (an
+ * AWDL slot return), keep that calibration: the IQK result stays in hardware,
+ * as with Linux rtw88 after an off-channel visit. Requires parameters and
+ * the channel to be ready and no pending power tune. */
+int rtw88_phy_radio_keep_calibration(rtw88_phy_context*,int associated);
 void rtw88_phy_radio_invalidate(rtw88_phy_context*);
 #ifdef __cplusplus
 }

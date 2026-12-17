@@ -390,6 +390,7 @@ private:
     /* AWDL off-channel state (see RTLRadioABI.h semantics) */
     uint32_t radioIdleChannel_ = 0;             /* parked channel while IDLE */
     rtw88_station_operating radioOffchSaved_{}; /* BSS operating state during a slot */
+    bool radioOffchCalibrated_ = false;          /* the BSS channel was calibrated when the slot began */
     uint8_t radioOffchState_ = 0;               /* 0 = none, 1 = AWDL slot active */
     uint8_t radioOffchChannel_ = 0;             /* channel the PHY sits on during the slot */
     uint32_t radioAwdlRate_ = 0;                /* TX descriptor rate index, 0 = fixed 12 Mb/s */

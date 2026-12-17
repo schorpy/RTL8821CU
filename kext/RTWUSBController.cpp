@@ -2859,6 +2859,14 @@ IOReturn RTWUSBController::radioAwdlOffch(const uint32_t *channel) {
         }
         int r = set88Operating(radioOffchSaved_, calibrate);
         if (r && !calibrate) r = set88Operating(radioOffchSaved_, true);
+        /* A plain return leaves the PHY marked uncalibrated (tune clears it),
+         * and RUN requires a calibrated radio: the 2 s calibration tick then
+         * failed with ENXIO and stopped Wi-Fi on any BSS off the AWDL channel
+         * (reported: BSS ch 157/80 MHz, AWDL 149). Keep the calibration made
+         * for this channel before the slot; calibrate only if that fails. */
+        if (!r && !calibrate && radioOffchCalibrated_ && !rtw88_phy_radio_ready(&r88PHY_) &&
+            rtw88_phy_radio_keep_calibration(&r88PHY_, ic.ic_state == IEEE80211_S_RUN ? 1 : 0))
+            r = set88Operating(radioOffchSaved_, true);
         r88Operating_ = radioOffchSaved_;
         r88Channel_ = radioOffchSaved_.primary;
         radioOffchState_ = 0; radioOffchChannel_ = 0;
@@ -2888,6 +2896,7 @@ IOReturn RTWUSBController::radioAwdlOffch(const uint32_t *channel) {
     const bool first = radioOffchState_ == 0;
     if (first) {
         radioOffchSaved_ = r88Operating_;
+        radioOffchCalibrated_ = rtw88_phy_radio_ready(&r88PHY_) != 0;
         radioAwdlNullFrame(1);          /* PM set while still on the BSS */
         radioOffchState_ = 1;
     }
