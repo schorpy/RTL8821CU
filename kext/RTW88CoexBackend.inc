@@ -90,7 +90,7 @@ void RTWUSBController::coex88TimerAction(OSObject*object,IOTimerEventSource*)
         return;
     }
     int error=self->coex88Tick();
-    if(error){self->core_.core_error=error;self->quiesce(false);}
+    if(error){self->report88RadioFault("bt coexistence tick",error,self->r88Channel_);self->core_.core_error=error;self->quiesce(false);}
 }
 int RTWUSBController::prepare88Rate(rtw88_station_rate*out) const
 {

@@ -1112,7 +1112,7 @@ void RTWUSBController::calibAction(OSObject*o,IOTimerEventSource*) {
 
     {
         int e=s->tick88();
-        if(e){s->core_.core_error=e;s->quiesce(false);}else s->calibTimer_->setTimeoutMS(2000);
+        if(e){s->report88RadioFault("periodic calibration",e,s->r88Channel_);s->core_.core_error=e;s->quiesce(false);}else s->calibTimer_->setTimeoutMS(2000);
         return;
     }
 }

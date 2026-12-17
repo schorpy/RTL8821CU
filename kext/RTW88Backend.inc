@@ -161,7 +161,11 @@ bool RTWUSBController::owns88Authority(bool operating,bool recovery) const{
 bool RTWUSBController::cleanup88Authorized(bool operating){
  auto&f=r88Core_.firmware;bool owned=owns88Authority(operating);
  int e=f.last_error?f.last_error:ENXIO;
- if(owned&&!f.last_error){if(!f.firmware_running)return true;uint32_t value=0;e=f.bus.read?f.bus.read(f.bus.cookie,0x80,2,&value):ENXIO;if(!e&&(value&0xcfffU)==0xc078U)return true;if(!e)e=ENXIO;}
+ uint32_t value=0xffffffffU;
+ if(owned&&!f.last_error){if(!f.firmware_running)return true;e=f.bus.read?f.bus.read(f.bus.cookie,0x80,2,&value):ENXIO;if(!e&&(value&0xcfffU)==0xc078U)return true;if(!e)e=ENXIO;}
+ /* Firmware/authority check failed: report it (it latches below without
+  * going through state88's rollback). */
+ {char what[120];snprintf(what,sizeof(what),"firmware health (state change): owned %d fw running %d reg0x80 0x%04x fw last %d",owned?1:0,f.firmware_running?1:0,(unsigned)(value&0xffffU),f.last_error);report88RadioFault(what,e,r88Channel_);}
  /* Preserve immutable bus/board authority for a recorded startup hardware
   * failure. The outer start still owns checked drain and complete power-off. */
  if(familyRecovery_.starting&&(e==EIO||e==ETIMEDOUT)&&owns88Authority(false,true)){
@@ -352,7 +356,7 @@ void RTWUSBController::update88Width(ieee80211com*ic){
  if(!e)e=rtw88_station_h2c(&s->r88Station_,rate.command);if(!e)e=s->station88Hardware(IEEE80211_S_RUN);
  if(!e)e=rtw88_phy_radio_set_associated(&s->r88PHY_,1);
  if(!e){s->r88Rates_=rate;s->r88RateReady_=true;update88EDCA(ic);e=core->core_error;if(!e&&s->r88Coex_)e=s->coex88Notify(RTW88_CX_MEDIA_CONNECT,IEEE80211_S_RUN);}
- if(e){core->core_error=e;s->stop88();}
+ if(e){s->report88RadioFault("rate/association update",e,s->r88Channel_);core->core_error=e;s->stop88();}
 }
 /* Linux rtw88/reg.h: 3081 FW_READY excludes CPU clock bits12/13. This
  * matches rtw88_fw_download; the legacy 8051 0xc6 format does not apply. */
