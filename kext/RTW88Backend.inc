@@ -262,11 +262,23 @@ int RTWUSBController::peer88Operating(rtw88_station_operating*out) const{
  if(op.width_mhz>20)for(int secondary=op.center-(op.width_mhz==80?6:2);secondary<=op.center+(op.width_mhz==80?6:2);secondary+=4)if(!permits88Channel((uint8_t)secondary))return ENOTSUP;
  *out=op;return 0;
 }
+/* A channel tune, calibration or readiness check that stopped the radio,
+ * with the PHY state and the EEPROM values a partly blank EEPROM can leave
+ * at 0xff. Published as RTWRadioFault and logged. */
+void RTWUSBController::report88RadioFault(const char*what,int error,uint8_t ch){
+ const auto st=rtw88_phy_radio_get_status(&r88PHY_);const auto&b=r88Core_.board;
+ char text[300];
+ snprintf(text,sizeof(text),"%s failed on ch %u: error %d | permitted %d radio ch %u | phy params %u chan %u(%u/%u/%u) cal %u iqk %u err %d | thermal 0x%02x/0x%02x xtal 0x%02x ptt %u plan 0x%02x power defaults %u",
+  what,(unsigned)ch,error,permits88Channel(ch)?1:0,(unsigned)r88Channel_,st.parameters_ready,st.channel_ready,st.primary_channel,st.center_channel,st.width_mhz,
+  st.calibrated_ready,st.iqk_complete,st.error,b.thermal_meter[0],b.thermal_meter_k,b.crystal_cap,b.power_track_type,b.channel_plan,b.power_defaults);
+ setProperty("RTWRadioFault",text);
+ IOLog("TahoeRealtekWiFi: radio %s\n",text);
+}
 int RTWUSBController::set88Operating(const rtw88_station_operating&op,bool calibrate){
  int e=rtw88_station_operating_validate(&op);if(e)return e;
  if(!permits88Channel(op.primary)||!r88PHY_.tables_loaded)return ENOTSUP;
  if(op.width_mhz>20)for(int secondary=op.center-(op.width_mhz==80?6:2);secondary<=op.center+(op.width_mhz==80?6:2);secondary+=4)if(!permits88Channel((uint8_t)secondary))return ENOTSUP;
- e=r88Write(this,0x522,1,255);if(!e)e=rtw88_phy_radio_tune(&r88PHY_,op.primary,op.center,op.width_mhz,op.primary_index);if(!e&&calibrate){if(r88Coex_)e=rtw88_coex_rfk(r88Coex_,1);if(!e)e=rtw88_phy_radio_calibrate(&r88PHY_);if(r88Coex_){int end=rtw88_coex_rfk(r88Coex_,0);if(!e)e=end;}}if(!e){r88Operating_=op;r88Channel_=op.primary;r88RX_.current_width=(uint8_t)(op.width_mhz==80?2:op.width_mhz==40?1:0);}else{r88Operating_={};r88Channel_=0;core_.core_error=e;}return e;
+ const char*what="txpause";e=r88Write(this,0x522,1,255);if(!e){what="tune";e=rtw88_phy_radio_tune(&r88PHY_,op.primary,op.center,op.width_mhz,op.primary_index);}if(!e&&calibrate){what="calibrate";if(r88Coex_)e=rtw88_coex_rfk(r88Coex_,1);if(!e)e=rtw88_phy_radio_calibrate(&r88PHY_);if(r88Coex_){int end=rtw88_coex_rfk(r88Coex_,0);if(!e)e=end;}}if(!e){r88Operating_=op;r88Channel_=op.primary;r88RX_.current_width=(uint8_t)(op.width_mhz==80?2:op.width_mhz==40?1:0);}else{report88RadioFault(what,e,op.primary);r88Operating_={};r88Channel_=0;core_.core_error=e;}return e;
 }
 uint16_t RTWUSBController::station88Rates(bool basic) const{const auto*n=core_.sc_ic.ic_bss;if(!n)return 0;uint16_t rates=rtw88RateMask(n->ni_rates,basic)&(r88Channel_>14?0xff0U:0xfffU);if(basic&&!rates){rates=rtw88RateMask(n->ni_rates,false)&(r88Channel_>14?0xff0U:0xfffU);rates&=(uint16_t)(0U-rates);}return rates;}
 int RTWUSBController::station88Hardware(ieee80211_state state){
@@ -291,7 +303,7 @@ int RTWUSBController::state88(ieee80211com*ic,ieee80211_state state,int arg){
  if(r88Coex_&&(state==IEEE80211_S_SCAN||state==IEEE80211_S_AUTH)){if((r88Channel_>14)!=(channel>14))error=coex88Notify(RTW88_CX_SWITCH_BAND,state,(uint8_t)channel);if(!error&&state==IEEE80211_S_SCAN&&(!r88CoexScanning_||(r88Channel_>14)!=(channel>14)))error=coex88Notify(RTW88_CX_SCAN_START,state,(uint8_t)channel);if(!error&&state==IEEE80211_S_AUTH)error=coex88Notify(RTW88_CX_ASSOC_START,state,(uint8_t)channel);if(error)return rollback(error);}
  const bool passive=state==IEEE80211_S_SCAN&&(ic->ic_bss->ni_chan->ic_flags&IEEE80211_CHAN_PASSIVE);
  if(state==IEEE80211_S_SCAN||state==IEEE80211_S_AUTH){error=set88Channel((uint8_t)channel,!passive);if(!error)error=station88Hardware(state);}
- else if(r88RadioState(this,(uint8_t)channel)!=2)return rollback(ENXIO);
+ else if(r88RadioState(this,(uint8_t)channel)!=2){report88RadioFault(state==IEEE80211_S_ASSOC?"associate: radio not ready":"run: radio not ready",ENXIO,(uint8_t)channel);return rollback(ENXIO);}
  else if(state==IEEE80211_S_ASSOC)error=station88Hardware(state);
  else if(state==IEEE80211_S_RUN){const auto*n=ic->ic_bss;
   if(!n->ni_intval)return rollback(EINVAL);rtw88_station_operating op{};error=peer88Operating(&op);
