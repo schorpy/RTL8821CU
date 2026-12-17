@@ -47,6 +47,7 @@
     void led88(bool on);
     void report88StartFailure(const char*step,int error);
     void report88RadioFault(const char*what,int error,uint8_t ch);
+    bool r88FaultReported_=false;
     void ledWrite88(bool on);
     bool r88SMPSPending_=false,r88SMPSWaitingUSB_=false;
     uint8_t r88SMPSTag_=0,r88SMPSNextTag_=0,r88SMPSDesired_=0;

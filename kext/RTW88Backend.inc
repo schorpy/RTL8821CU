@@ -271,7 +271,7 @@ void RTWUSBController::report88RadioFault(const char*what,int error,uint8_t ch){
  snprintf(text,sizeof(text),"%s failed on ch %u: error %d | permitted %d radio ch %u | phy params %u chan %u(%u/%u/%u) cal %u iqk %u err %d | thermal 0x%02x/0x%02x xtal 0x%02x ptt %u plan 0x%02x power defaults %u",
   what,(unsigned)ch,error,permits88Channel(ch)?1:0,(unsigned)r88Channel_,st.parameters_ready,st.channel_ready,st.primary_channel,st.center_channel,st.width_mhz,
   st.calibrated_ready,st.iqk_complete,st.error,b.thermal_meter[0],b.thermal_meter_k,b.crystal_cap,b.power_track_type,b.channel_plan,b.power_defaults);
- setProperty("RTWRadioFault",text);
+ setProperty("RTWRadioFault",text);r88FaultReported_=true;
  IOLog("TahoeRealtekWiFi: radio %s\n",text);
 }
 int RTWUSBController::set88Operating(const rtw88_station_operating&op,bool calibrate){
@@ -297,23 +297,25 @@ int RTWUSBController::state88(ieee80211com*ic,ieee80211_state state,int arg){
  if(r88CoexScanning_&&state!=IEEE80211_S_SCAN&&!ioError(this)&&!r88Core_.firmware.last_error)error=coex88Notify(RTW88_CX_SCAN_FINISH,state);
  if((previous==IEEE80211_S_RUN&&state!=IEEE80211_S_RUN)||state==IEEE80211_S_INIT){cancelCalibration(this);(void)rtw88_phy_radio_set_associated(&r88PHY_,0);if(r88Media_&&r88Core_.firmware.firmware_running&&!r88Core_.firmware.last_error&&!ioError(this)){uint8_t cmd[8]{};if(!rtw_8814au_make_media_status(0,cmd))error=EINVAL;else error=rtw88_station_h2c(&r88Station_,cmd);}r88Media_=r88RateReady_=r88RSSIValid_=false;r88Rates_={};if(previous==IEEE80211_S_RUN&&r88Coex_&&!ioError(this)&&!r88Core_.firmware.last_error){int e=coex88Notify(RTW88_CX_MEDIA_DISCONNECT,state);if(!error)error=e;}}
  if(state==IEEE80211_S_INIT){if(r88Station_.initialized&&!ioError(this)&&!r88Core_.firmware.last_error){int e=station88Hardware(state);if(!error)error=e;}r88Channel_=0;int e=core_.sc_newstate(ic,state,arg);return error?error:e;}
- auto rollback=[&](int e)->int{if(familyRecovery_.starting)failFamilyStart(e);stop88();core_.core_error=e;return e;};
- if(error)return rollback(error);if(!ic->ic_bss||!ic->ic_bss->ni_chan||ic->ic_bss->ni_chan==IEEE80211_CHAN_ANYC)return rollback(EINVAL);
- unsigned channel=ieee80211_chan2ieee(ic,ic->ic_bss->ni_chan);if(channel>255||!permits88Channel((uint8_t)channel))return rollback(ENOTSUP);
- if(r88Coex_&&(state==IEEE80211_S_SCAN||state==IEEE80211_S_AUTH)){if((r88Channel_>14)!=(channel>14))error=coex88Notify(RTW88_CX_SWITCH_BAND,state,(uint8_t)channel);if(!error&&state==IEEE80211_S_SCAN&&(!r88CoexScanning_||(r88Channel_>14)!=(channel>14)))error=coex88Notify(RTW88_CX_SCAN_START,state,(uint8_t)channel);if(!error&&state==IEEE80211_S_AUTH)error=coex88Notify(RTW88_CX_ASSOC_START,state,(uint8_t)channel);if(error)return rollback(error);}
+ const char*where="state entry";unsigned target=0;
+ r88FaultReported_=false;
+ auto rollback=[&](int e)->int{if(!r88FaultReported_)report88RadioFault(where,e,(uint8_t)target);if(familyRecovery_.starting)failFamilyStart(e);stop88();core_.core_error=e;return e;};
+ where="leave previous state";if(error)return rollback(error);where="no target channel";if(!ic->ic_bss||!ic->ic_bss->ni_chan||ic->ic_bss->ni_chan==IEEE80211_CHAN_ANYC)return rollback(EINVAL);
+ unsigned channel=ieee80211_chan2ieee(ic,ic->ic_bss->ni_chan);target=channel;where="channel permission";if(channel>255||!permits88Channel((uint8_t)channel))return rollback(ENOTSUP);
+ if(r88Coex_&&(state==IEEE80211_S_SCAN||state==IEEE80211_S_AUTH)){where=state==IEEE80211_S_AUTH?"auth: bt coexistence":"scan: bt coexistence";if((r88Channel_>14)!=(channel>14))error=coex88Notify(RTW88_CX_SWITCH_BAND,state,(uint8_t)channel);if(!error&&state==IEEE80211_S_SCAN&&(!r88CoexScanning_||(r88Channel_>14)!=(channel>14)))error=coex88Notify(RTW88_CX_SCAN_START,state,(uint8_t)channel);if(!error&&state==IEEE80211_S_AUTH)error=coex88Notify(RTW88_CX_ASSOC_START,state,(uint8_t)channel);if(error)return rollback(error);}
  const bool passive=state==IEEE80211_S_SCAN&&(ic->ic_bss->ni_chan->ic_flags&IEEE80211_CHAN_PASSIVE);
- if(state==IEEE80211_S_SCAN||state==IEEE80211_S_AUTH){error=set88Channel((uint8_t)channel,!passive);if(!error)error=station88Hardware(state);}
- else if(r88RadioState(this,(uint8_t)channel)!=2){report88RadioFault(state==IEEE80211_S_ASSOC?"associate: radio not ready":"run: radio not ready",ENXIO,(uint8_t)channel);return rollback(ENXIO);}
- else if(state==IEEE80211_S_ASSOC)error=station88Hardware(state);
+ if(state==IEEE80211_S_SCAN||state==IEEE80211_S_AUTH){where=state==IEEE80211_S_AUTH?"auth: channel":"scan: channel";error=set88Channel((uint8_t)channel,!passive);if(!error){where=state==IEEE80211_S_AUTH?"auth: station config":"scan: station config";error=station88Hardware(state);}}
+ else if(r88RadioState(this,(uint8_t)channel)!=2){where=state==IEEE80211_S_ASSOC?"associate: radio not ready":"run: radio not ready";return rollback(ENXIO);}
+ else if(state==IEEE80211_S_ASSOC){where="associate: station config";error=station88Hardware(state);}
  else if(state==IEEE80211_S_RUN){const auto*n=ic->ic_bss;
-  if(!n->ni_intval)return rollback(EINVAL);rtw88_station_operating op{};error=peer88Operating(&op);
+  where="run: beacon interval";if(!n->ni_intval)return rollback(EINVAL);where="run: peer channel width";rtw88_station_operating op{};error=peer88Operating(&op);
   if(!error&&memcmp(&op,&r88Operating_,sizeof(op)))error=set88Operating(op,true);
-  rtw88_station_rate rate{};if(!error)error=prepare88Rate(&rate);
+  rtw88_station_rate rate{};if(!error){where="run: rates";error=prepare88Rate(&rate);}
   uint8_t media[8]{};if(!error&&!rtw_8814au_make_media_status(1,media))error=EINVAL;
-  if(!error)error=rtw88_station_h2c(&r88Station_,rate.command);if(!error)error=rtw88_station_h2c(&r88Station_,media);if(!error)r88Media_=true;
-  if(!error)error=r88Write(this,0x554,2,n->ni_intval);if(!error)error=station88Hardware(state);if(!error){r88Rates_=rate;update88EDCA(ic);if(r88Core_.firmware.last_error)error=r88Core_.firmware.last_error;else if(core_.core_error)error=core_.core_error;}}
- if(error)return rollback(error);error=core_.sc_newstate(ic,state,arg);if(error)return rollback(error);
- if(state==IEEE80211_S_RUN){error=rtw88_phy_radio_set_associated(&r88PHY_,1);if(!error&&r88Coex_)error=coex88Notify(RTW88_CX_ASSOC_FINISH,state);if(!error&&r88Coex_)error=coex88Notify(RTW88_CX_MEDIA_CONNECT,state);if(error)return rollback(error);r88RateReady_=true;nextCalibration(this);coex88Schedule();}if(state==IEEE80211_S_SCAN)nextScan(this);return 0;
+  if(!error){where="run: firmware commands";error=rtw88_station_h2c(&r88Station_,rate.command);}if(!error)error=rtw88_station_h2c(&r88Station_,media);if(!error)r88Media_=true;
+  if(!error){where="run: station config";error=r88Write(this,0x554,2,n->ni_intval);}if(!error)error=station88Hardware(state);if(!error){r88Rates_=rate;update88EDCA(ic);if(r88Core_.firmware.last_error)error=r88Core_.firmware.last_error;else if(core_.core_error)error=core_.core_error;}}
+ if(error)return rollback(error);where="net80211 state";error=core_.sc_newstate(ic,state,arg);if(error)return rollback(error);
+ if(state==IEEE80211_S_RUN){where="run: mark associated";error=rtw88_phy_radio_set_associated(&r88PHY_,1);if(!error&&r88Coex_){where="run: bt coexistence";error=coex88Notify(RTW88_CX_ASSOC_FINISH,state);}if(!error&&r88Coex_)error=coex88Notify(RTW88_CX_MEDIA_CONNECT,state);if(error)return rollback(error);r88RateReady_=true;nextCalibration(this);coex88Schedule();}if(state==IEEE80211_S_SCAN)nextScan(this);return 0;
 }
 void RTWUSBController::update88EDCA(ieee80211com*ic){if(!ic||!ic->ic_softc)return;auto*core=static_cast<rtwn_softc*>(ic->ic_softc);auto*s=owner(core->sc_ops.cookie);if(!s->r88Station_.initialized||!s->r88Channel_)return;if(!s->cleanup88Authorized(true)){s->r88Channel_=0;if(s->core_.sc_newstate)(void)s->core_.sc_newstate(ic,IEEE80211_S_INIT,-1);return;}if(r88RadioState(s,s->r88Channel_)!=2)return;const auto*n=ic->ic_bss;const auto*parameters=((ic->ic_flags&IEEE80211_F_QOS)&&n&&(n->ni_flags&IEEE80211_NODE_QOS))?ic->ic_edca_ac:ieee80211_edca_table[s->r88Channel_>14?IEEE80211_MODE_11A:(s->station88Rates(false)&0xff0)?IEEE80211_MODE_11G:IEEE80211_MODE_11B];rtw88_station_edca a[4]{};for(unsigned i=0;i<4;i++){const auto&p=parameters[i];a[i]={p.ac_aifsn,p.ac_ecwmin,p.ac_ecwmax,p.ac_txoplimit};}int e=rtw88_station_set_edca(&s->r88Station_,(ic->ic_flags&IEEE80211_F_SHSLOT)!=0,a);if(e)core->core_error=e;}
 bool RTWUSBController::uses88FirmwareRate() const{return !core_.core_error&&coex88Ready()&&running_&&!stopping_&&present_&&!sleeping_&&usbError_==kIOReturnSuccess&&r88Media_&&r88RateReady_&&r88Station_.initialized&&r88MAC_.mac_ready&&!r88Core_.firmware.last_error&&core_.sc_ic.ic_state==IEEE80211_S_RUN&&core_.sc_ic.ic_bss&&r88RadioState(const_cast<RTWUSBController*>(this),r88Channel_)==2;}
