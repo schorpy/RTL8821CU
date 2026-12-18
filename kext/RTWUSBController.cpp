@@ -1119,8 +1119,9 @@ void RTWUSBController::calibAction(OSObject*o,IOTimerEventSource*) {
     {
         int e=s->tick88();
         if(e){s->report88RadioFault("periodic calibration",e,s->r88Channel_);s->core_.core_error=e;s->quiesce(false);}else{s->publishAwdlRxDiag();s->publishLinkLog();
-            /* RTWDiag counters otherwise refresh only on a root status query. */
-            if(++s->diagTicks_>=5){s->diagTicks_=0;s->publishDiagnostics();}
+            /* Receive counters only: publishDiagnostics() also calls ifnet KPIs,
+             * which must not run from this gated timer (v1.0.11 system freezes). */
+            if(++s->diagTicks_>=5){s->diagTicks_=0;s->publishRXCounters();}
             s->calibTimer_->setTimeoutMS(2000);}
         return;
     }
@@ -1340,6 +1341,21 @@ void RTWUSBController::publishDiagnosticCounter(const char *name, uint64_t value
         existing?existing->numberOfBits():0,
         existing?existing->unsigned64BitValue():0,value))
         setProperty(name,(unsigned long long)value,64);
+}
+/* Periodic, timer-safe subset of publishDiagnostics(): plain counters only,
+ * no ifnet or other foreign-lock calls. */
+void RTWUSBController::publishRXCounters() {
+    auto publish=[this](const char*name,uint64_t value){publishDiagnosticCounter(name,value);};
+    static const char*const names[RTW_RX_REJECT_REASON_COUNT]={
+        "Accepted","Length","Version","Header","Control","BARAuth",
+        "BARContext","BARFlags","BARReceiver","BARTransmitter","Rate","Receiver"};
+    for(unsigned i=1;i<RTW_RX_REJECT_REASON_COUNT;++i){
+        char key[64];snprintf(key,sizeof(key),"RTWDiagRXReject%s",names[i]);
+        publish(key,rxDiag_.rejectedReasons[i]);
+    }
+    publish("RTWDiagRXInvalidFrameDrops",rxDiag_.invalidFrameDrops);
+    publish("RTWDiagRXErrors",rxErrors_);
+    publish("RTWDiagRXAggregates",rxDiag_.aggregates);
 }
 void RTWUSBController::publishDiagnostics() {
     /* Control status is polled under the driver's gate. Publish counters here,
