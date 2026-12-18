@@ -504,6 +504,8 @@ struct ieee80211com {
 	u_int8_t		ic_rsn_ie_override[257];
 #endif
     u_int16_t       ic_deauth_reason;
+    /* Link event log (driver ring, RTWLinkLog): what led to a disconnect. */
+    void            (*ic_link_event)(struct ieee80211com *, int, int);
     u_int16_t       ic_assoc_status;
 	struct ieee80211_key	ic_nw_keys[IEEE80211_GROUP_NKID];
 	int			ic_def_txkey;	/* group data key index */
@@ -660,6 +662,14 @@ struct ieee80211_ess {
 #define	IEEE80211_F_DOFRATE	0x00000002	/* use fixed rate */
 #define	IEEE80211_F_DONEGO	0x00000004	/* calc negotiated rate */
 #define	IEEE80211_F_DODEL	0x00000008	/* delete ignore rate */
+
+#define IEEE80211_LINK_EVT_DEAUTH_RX            1   /* arg: reason */
+#define IEEE80211_LINK_EVT_DISASSOC_RX          2   /* arg: reason */
+#define IEEE80211_LINK_EVT_SAQUERY_REQ          3   /* arg: MFP negotiated */
+#define IEEE80211_LINK_EVT_4WAY_MSG1            4
+#define IEEE80211_LINK_EVT_4WAY_MSG3            5
+#define IEEE80211_LINK_EVT_GROUP_MSG1           6
+#define IEEE80211_LINK_EVENT(ic, e, a) do { if ((ic)->ic_link_event) (ic)->ic_link_event((ic), (e), (a)); } while (0)
 
 #define IEEE80211_EVT_STA_ASSOC_DONE            1
 #define IEEE80211_EVT_STA_DEAUTH                2

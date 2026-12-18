@@ -164,9 +164,20 @@ which happens when macOS turns Wi-Fi on and asks for the first scan. Check:
    accepted, and `RTWCoexDiag` how the driver shares the antenna with
    Bluetooth. `frames 0` while the other device is in AirDrop means it never
    started AirDrop towards this Mac: AirDrop first finds devices over
-   Bluetooth LE. Known case: no frames at all while the Mac is connected to
-   that iPhone's own Personal Hotspot, although they did arrive there at other
-   times (under investigation).
+   Bluetooth LE. From an iPhone, keep its share sheet open next to the Mac for
+   10-20 seconds: the Mac can take a while to appear there. On one test Mac
+   AirDrop stopped working until a macOS update, with the same driver; frames
+   arriving (`frames` rising) mean the radio side works.
+6. Wi-Fi keeps disconnecting: after a drop, run
+
+   ```
+   ioreg -rc RTWUSBController -l -w0 | grep RTWLinkLog
+   ```
+
+   It lists the last 16 connection events with the uptime in seconds:
+   `deauth received, reason N` (the access point ended the connection),
+   `state RUN -> SCAN` without one (beacons lost), key messages, and the
+   Mac's own `deauth sent` when you disconnect. Please include it in an issue.
 
 ## Origin
 

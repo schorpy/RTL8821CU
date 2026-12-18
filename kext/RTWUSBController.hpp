@@ -278,6 +278,16 @@ private:
     static void nextCalibration(void *), cancelCalibration(void *), waitAsync(void *);
     static int transmit(void *, mbuf_t, ieee80211_node *);
     static int stateTransition(ieee80211com *, ieee80211_state, int);
+    /* RTWLinkLog: the last 16 link events (deauth/disassoc received, SA
+     * Query, EAPOL key messages, state changes), to see what led to a drop. */
+    struct LinkEvent { uint64_t ms; int32_t a, b; uint8_t ev; };
+    LinkEvent linkLog_[16] {};
+    uint32_t linkLogCount_ = 0;
+    bool linkLogDirty_ = false;
+    static void linkEvent(ieee80211com *, int, int);
+    void recordLink(uint8_t ev, int a, int b);
+    void publishLinkLog();
+    void sendLeaveDeauth();
     static int scanComplete(ieee80211com *);
     void observeScanTransition(ieee80211_state,ieee80211_state,unsigned,int);
 

@@ -2919,6 +2919,7 @@ ieee80211_recv_deauth(struct ieee80211com *ic, mbuf_t m,
 
     XYLog("Deauth received, reason %d\n", reason);
     ic->ic_deauth_reason = reason;
+    IEEE80211_LINK_EVENT(ic, IEEE80211_LINK_EVT_DEAUTH_RX, reason);
     if (ic->ic_event_handler) {
         (*ic->ic_event_handler)(ic, IEEE80211_EVT_STA_DEAUTH, NULL);
     }
@@ -2984,6 +2985,7 @@ ieee80211_recv_disassoc(struct ieee80211com *ic, mbuf_t m,
     reason = LE_READ_2(frm);
     
     XYLog("Disassoc received, reason %d\n", reason);
+    IEEE80211_LINK_EVENT(ic, IEEE80211_LINK_EVT_DISASSOC_RX, reason);
     
     ic->ic_stats.is_rx_disassoc++;
     switch (ic->ic_opmode) {
@@ -3424,6 +3426,7 @@ ieee80211_recv_sa_query_req(struct ieee80211com *ic, mbuf_t m,
     const struct ieee80211_frame *wh;
     const u_int8_t *frm;
     
+    IEEE80211_LINK_EVENT(ic, IEEE80211_LINK_EVT_SAQUERY_REQ, (ni->ni_flags & IEEE80211_NODE_MFP) ? 1 : 0);
     if (ic->ic_opmode != IEEE80211_M_STA ||
         !(ni->ni_flags & IEEE80211_NODE_MFP)) {
         DPRINTF(("unexpected SA Query req from %s\n",

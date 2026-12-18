@@ -272,6 +272,7 @@ int RTWUSBController::stateTransition(ieee80211com *ic,ieee80211_state state,int
     }
     if(state!=ic->ic_state||ic->ic_state==IEEE80211_S_RUN)s->resetRateControl();
     const auto previous=ic->ic_state;
+    if(previous!=state){s->recordLink(20,((int)previous<<8)|(int)state,argument);s->publishLinkLog();}
     unsigned requestedChannel=0;
     if(ic->ic_bss&&ic->ic_bss->ni_chan&&ic->ic_bss->ni_chan!=IEEE80211_CHAN_ANYC)
         requestedChannel=ieee80211_chan2ieee(ic,ic->ic_bss->ni_chan);
@@ -1113,7 +1114,7 @@ void RTWUSBController::calibAction(OSObject*o,IOTimerEventSource*) {
 
     {
         int e=s->tick88();
-        if(e){s->report88RadioFault("periodic calibration",e,s->r88Channel_);s->core_.core_error=e;s->quiesce(false);}else{s->publishAwdlRxDiag();s->calibTimer_->setTimeoutMS(2000);}
+        if(e){s->report88RadioFault("periodic calibration",e,s->r88Channel_);s->core_.core_error=e;s->quiesce(false);}else{s->publishAwdlRxDiag();s->publishLinkLog();s->calibTimer_->setTimeoutMS(2000);}
         return;
     }
 }
@@ -2539,9 +2540,48 @@ IOReturn RTWUSBController::radioJoin(struct rtl_radio_join *join) {
 
 IOReturn RTWUSBController::radioLeave() {
     userRadioDisabled_ = true;
+    recordLink(8, core_.sc_ic.ic_state, 0);
     if (sleeping_) eraseProfile();
-    else quiesce(true);
+    else {
+        sendLeaveDeauth();
+        quiesce(true);
+    }
+    publishLinkLog();
     return kIOReturnSuccess;
+}
+
+/* Tell the AP we leave before the radio goes off. quiesce() powers the radio
+ * down without net80211's RUN -> INIT, which is where the deauth (reason 3,
+ * leaving) would be sent; the AP kept the old session and answered the next
+ * join with a deauth (RTWLinkLog: "SCAN -> AUTH", 45 ms later "deauth
+ * received, reason 1", join only 4 s later; an iPhone hotspot sometimes
+ * refused the Mac until the hotspot was restarted). */
+void RTWUSBController::sendLeaveDeauth() {
+    auto &ic = core_.sc_ic;
+    auto *n = ic.ic_bss;
+    if (!n || ic.ic_state != IEEE80211_S_RUN || !r88Station_.initialized) return;
+    uint32_t chunks = 0;
+    mbuf_t packet = nullptr;
+    if (mbuf_allocpacket(MBUF_DONTWAIT, 26, &chunks, &packet) || !packet) return;
+    uint8_t frame[26]{};
+    frame[0] = IEEE80211_FC0_VERSION_0 | IEEE80211_FC0_TYPE_MGT | IEEE80211_FC0_SUBTYPE_DEAUTH;
+    memcpy(frame + 4, n->ni_bssid, 6);
+    memcpy(frame + 10, ic.ic_myaddr, 6);
+    memcpy(frame + 16, n->ni_bssid, 6);
+    const uint16_t sequence = (uint16_t)((++radioNextSeq_ << 4) & 0xfff0);
+    frame[22] = (uint8_t)sequence;
+    frame[23] = (uint8_t)(sequence >> 8);
+    frame[24] = IEEE80211_REASON_AUTH_LEAVE;    /* 3, little endian */
+    frame[25] = 0;
+    if (mbuf_copyback(packet, 0, sizeof(frame), frame, MBUF_DONTWAIT)) {
+        mbuf_freem(packet);
+        return;
+    }
+    ieee80211_ref_node(n);
+    const int e = send88Frame(packet, n);
+    if (e) ieee80211_release_node(&ic, n);
+    recordLink(7, IEEE80211_REASON_AUTH_LEAVE, e);
+    if (!e) IOSleep(20);                        /* let the bulk-out finish before the radio stops */
 }
 
 IOReturn RTWUSBController::radioDataHook(rtl_radio_rx_fn hook, void *ctx) {
@@ -2648,6 +2688,56 @@ void RTWUSBController::publishAwdlRxDiag() {
                  c.policy_runs, c.error);
         setProperty("RTWCoexDiag", cx);
     }
+}
+
+void RTWUSBController::linkEvent(ieee80211com *ic, int event, int arg) {
+    auto *core = static_cast<rtwn_softc *>(ic->ic_softc);
+    if (!core) return;
+    if (auto *s = owner(core->sc_ops.cookie)) s->recordLink((uint8_t)event, arg, 0);
+}
+
+void RTWUSBController::recordLink(uint8_t ev, int a, int b) {
+    LinkEvent &e = linkLog_[linkLogCount_ % 16];
+    e.ms = nowMS(); e.ev = ev; e.a = a; e.b = b;
+    ++linkLogCount_;
+    linkLogDirty_ = true;
+}
+
+/* From thread context only (state changes and the 2 s timer): net80211's
+ * hook may run in the RX path, so it only records. */
+void RTWUSBController::publishLinkLog() {
+    if (!linkLogDirty_) return;
+    linkLogDirty_ = false;
+    static const char *const st[] = {"INIT", "SCAN", "AUTH", "ASSOC", "RUN"};
+    OSArray *list = OSArray::withCapacity(16);
+    if (!list) return;
+    const uint32_t n = linkLogCount_ < 16 ? linkLogCount_ : 16;
+    for (uint32_t i = linkLogCount_ - n; i < linkLogCount_; ++i) {
+        const LinkEvent e = linkLog_[i % 16];
+        char text[96];
+        const unsigned long long sec = e.ms / 1000, ms = e.ms % 1000;
+        switch (e.ev) {
+        case 1: snprintf(text, sizeof(text), "%llu.%03llu deauth received, reason %d", sec, ms, e.a); break;
+        case 2: snprintf(text, sizeof(text), "%llu.%03llu disassoc received, reason %d", sec, ms, e.a); break;
+        case 3: snprintf(text, sizeof(text), "%llu.%03llu SA Query request (mfp %d)", sec, ms, e.a); break;
+        case 4: snprintf(text, sizeof(text), "%llu.%03llu 4-way msg 1", sec, ms); break;
+        case 5: snprintf(text, sizeof(text), "%llu.%03llu 4-way msg 3", sec, ms); break;
+        case 6: snprintf(text, sizeof(text), "%llu.%03llu group key msg 1", sec, ms); break;
+        case 7: snprintf(text, sizeof(text), "%llu.%03llu deauth sent, reason %d%s", sec, ms, e.a, e.b ? " (failed)" : ""); break;
+        case 8: snprintf(text, sizeof(text), "%llu.%03llu disconnect requested (state %s)", sec, ms,
+                         (unsigned)e.a < 5 ? st[e.a] : "?"); break;
+        case 20: {
+            const unsigned from = (unsigned)(e.a >> 8) & 0xff, to = (unsigned)e.a & 0xff;
+            snprintf(text, sizeof(text), "%llu.%03llu state %s -> %s (arg %d)", sec, ms,
+                     from < 5 ? st[from] : "?", to < 5 ? st[to] : "?", e.b);
+            break;
+        }
+        default: snprintf(text, sizeof(text), "%llu.%03llu event %u %d", sec, ms, e.ev, e.a); break;
+        }
+        if (OSString *s = OSString::withCString(text)) { list->setObject(s); s->release(); }
+    }
+    setProperty("RTWLinkLog", list);
+    list->release();
 }
 
 void RTWUSBController::publishAwdlTxDiag(bool force) {
@@ -2834,7 +2924,7 @@ void RTWUSBController::radioAwdlNullFrame(uint8_t powerManagement) {
     memcpy(frame + 16, n->ni_bssid, 6);
     const uint16_t sequence = (uint16_t)((++radioNextSeq_ << 4) & 0xfff0);
     frame[22] = (uint8_t)sequence;
-    frame[23] = (uint8_t)(sequence >> 4);
+    frame[23] = (uint8_t)(sequence >> 8);
     if (mbuf_copyback(packet, 0, sizeof(frame), frame, MBUF_DONTWAIT)) {
         mbuf_freem(packet);
         return;

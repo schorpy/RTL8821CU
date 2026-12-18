@@ -203,6 +203,7 @@ ieee80211_recv_4way_msg1(struct ieee80211com *ic,
                          struct ieee80211_eapol_key *key, struct ieee80211_node *ni)
 {
     XYLog("%s\n", __FUNCTION__);
+    IEEE80211_LINK_EVENT(ic, IEEE80211_LINK_EVT_4WAY_MSG1, 0);
     struct ieee80211_ptk tptk;
     struct ieee80211_pmk *pmk;
     const u_int8_t *frm, *efrm;
@@ -380,6 +381,7 @@ ieee80211_recv_4way_msg3(struct ieee80211com *ic,
                          struct ieee80211_eapol_key *key, struct ieee80211_node *ni)
 {
     XYLog("%s\n", __FUNCTION__);
+    IEEE80211_LINK_EVENT(ic, IEEE80211_LINK_EVT_4WAY_MSG3, 0);
     struct ieee80211_ptk tptk;
     struct ieee80211_key *k;
     const u_int8_t *frm, *efrm;
@@ -842,6 +844,7 @@ ieee80211_recv_rsn_group_msg1(struct ieee80211com *ic,
                               struct ieee80211_eapol_key *key, struct ieee80211_node *ni)
 {
     XYLog("%s\n", __FUNCTION__);
+    IEEE80211_LINK_EVENT(ic, IEEE80211_LINK_EVT_GROUP_MSG1, 0);
     struct ieee80211_key *k;
     const u_int8_t *frm, *efrm;
     const u_int8_t *gtk, *igtk;
