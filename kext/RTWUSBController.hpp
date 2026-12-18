@@ -282,6 +282,7 @@ private:
      * Query, EAPOL key messages, state changes), to see what led to a drop. */
     struct LinkEvent { uint64_t ms; int32_t a, b; uint8_t ev; };
     LinkEvent linkLog_[16] {};
+    uint32_t diagTicks_=0;
     uint32_t linkLogCount_ = 0;
     bool linkLogDirty_ = false;
     static void linkEvent(ieee80211com *, int, int);

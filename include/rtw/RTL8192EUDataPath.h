@@ -63,6 +63,7 @@ typedef enum {
     RTW_RX_REJECT_BAR_RECEIVER,
     RTW_RX_REJECT_BAR_TRANSMITTER,
     RTW_RX_REJECT_RATE,
+    RTW_RX_REJECT_RECEIVER,     /* unicast management/data frame for another station */
     RTW_RX_REJECT_REASON_COUNT
 } rtw_rx_admission_reason;
 rtw_rx_admission_reason rtw_92e_rx_frame_reason(const uint8_t *, size_t,

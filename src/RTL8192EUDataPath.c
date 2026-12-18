@@ -123,7 +123,17 @@ rtw_rx_admission_reason rtw_92e_rx_frame_reason(const uint8_t* b,size_t n,int al
     const uint8_t* local,const uint8_t* peer) {
     if(!b || n<2U || n>4096U)return RTW_RX_REJECT_LENGTH;
     if(b[0]&3U)return RTW_RX_REJECT_VERSION;
-    if((b[0]&0x0cU)!=4U)return n>=24U?RTW_RX_ADMIT:RTW_RX_REJECT_HEADER;
+    if((b[0]&0x0cU)!=4U){
+        if(n<24U)return RTW_RX_REJECT_HEADER;
+        /* Unicast management and data frames only for this station. With
+         * RCR_AAP on for AWDL the chip passes every unicast; a deauth or EAPOL
+         * key frame the AP sent to another client was taken as ours
+         * (reported: "deauth received, reason 6" seconds after a good
+         * handshake; key msg 1 repeated, then reason 15). AWDL frames are
+         * tapped off by BSSID before this check. */
+        if(local&&!(b[4]&1U)&&memcmp(b+4,local,6))return RTW_RX_REJECT_RECEIVER;
+        return RTW_RX_ADMIT;
+    }
     if((b[0]&0xfcU)!=0x84U)return RTW_RX_REJECT_CONTROL;
     if(n<20U)return RTW_RX_REJECT_HEADER;
     if(allow_bar!=1)return RTW_RX_REJECT_BAR_AUTH;

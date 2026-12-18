@@ -178,6 +178,9 @@ which happens when macOS turns Wi-Fi on and asks for the first scan. Check:
    `deauth received, reason N` (the access point ended the connection),
    `state RUN -> SCAN` without one (beacons lost), key messages, and the
    Mac's own `deauth sent` when you disconnect. Please include it in an issue.
+   Also include `ioreg -rc RTWUSBController -l -w0 | grep RTWDiagRX`:
+   `RTWDiagRXRejectReceiver` counts frames for other devices that the driver
+   ignored (a slowly rising number is normal).
 
 ## Origin
 

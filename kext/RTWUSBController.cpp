@@ -1028,6 +1028,10 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
                    authorizedHT,core_.sc_ic.ic_myaddr,peer)){
                 ++rxDiag_.blockAckFiltered;continue;
             }
+            /* Unicast for another station (AAP is on for AWDL): normal, not an error. */
+            if(drop==&rxDiag_.invalidFrameDrops&&admissionReason==RTW_RX_REJECT_RECEIVER){
+                ++rxDiag_.rejectedReasons[admissionReason];continue;
+            }
             if(drop==&rxDiag_.invalidFrameDrops){
                 ++rxDiag_.rejectedReasons[admissionReason];
                 if(admissionReason==RTW_RX_REJECT_CONTROL&&p.mpdu&&p.mpdu_length)
@@ -1114,7 +1118,10 @@ void RTWUSBController::calibAction(OSObject*o,IOTimerEventSource*) {
 
     {
         int e=s->tick88();
-        if(e){s->report88RadioFault("periodic calibration",e,s->r88Channel_);s->core_.core_error=e;s->quiesce(false);}else{s->publishAwdlRxDiag();s->publishLinkLog();s->calibTimer_->setTimeoutMS(2000);}
+        if(e){s->report88RadioFault("periodic calibration",e,s->r88Channel_);s->core_.core_error=e;s->quiesce(false);}else{s->publishAwdlRxDiag();s->publishLinkLog();
+            /* RTWDiag counters otherwise refresh only on a root status query. */
+            if(++s->diagTicks_>=5){s->diagTicks_=0;s->publishDiagnostics();}
+            s->calibTimer_->setTimeoutMS(2000);}
         return;
     }
 }
@@ -1402,7 +1409,7 @@ void RTWUSBController::publishDiagnostics() {
     }
     static const char*const rejectNames[RTW_RX_REJECT_REASON_COUNT]={
         "Accepted","Length","Version","Header","Control","BARAuth",
-        "BARContext","BARFlags","BARReceiver","BARTransmitter","Rate"};
+        "BARContext","BARFlags","BARReceiver","BARTransmitter","Rate","Receiver"};
     for(unsigned i=1;i<RTW_RX_REJECT_REASON_COUNT;++i){
         char key[64];snprintf(key,sizeof(key),"RTWDiagRXReject%s",rejectNames[i]);
         publish(key,rxDiag_.rejectedReasons[i]);
