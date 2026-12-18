@@ -39,10 +39,11 @@ static int error(rtw88_fw_context*c,int e){if(e<0)e=e==INT32_MIN?EIO:-e;if(e&&!c
 static int rd(rtw88_fw_context*c,uint16_t a,unsigned w,uint32_t*v){*v=0;return error(c,c->bus.read(c->bus.cookie,a,w,v));}
 static int wr(rtw88_fw_context*c,uint16_t a,unsigned w,uint32_t v){return error(c,c->bus.write(c->bus.cookie,a,w,v));}
 static int update(rtw88_fw_context*c,uint16_t a,unsigned w,uint32_t mask,uint32_t v){uint32_t old;int e=rd(c,a,w,&old);return e?e:wr(c,a,w,(old&~mask)|(v&mask));}
-static int poll(rtw88_fw_context*c,uint16_t a,unsigned w,uint32_t mask,uint32_t expected){
- unsigned j;uint32_t v;int e;for(j=0;j<1000U;j++){e=rd(c,a,w,&v);if(e)return e;if((v&mask)==expected)return 0;if(j<999U)c->bus.delay_us(c->bus.cookie,10);}
+static int poll_n(rtw88_fw_context*c,uint16_t a,unsigned w,uint32_t mask,uint32_t expected,unsigned count,unsigned delay){
+ unsigned j;uint32_t v;int e;for(j=0;j<count;j++){e=rd(c,a,w,&v);if(e)return e;if((v&mask)==expected)return 0;if(j+1U<count)c->bus.delay_us(c->bus.cookie,delay);}
  c->last_poll=a;return error(c,ETIMEDOUT);
 }
+static int poll(rtw88_fw_context*c,uint16_t a,unsigned w,uint32_t mask,uint32_t expected){return poll_n(c,a,w,mask,expected,1000U,10U);}
 static int cpu(rtw88_fw_context*c,int enable){int e;if(enable){e=update(c,0x1d,1,1,1);return e?e:update(c,3,1,4,4);}e=update(c,3,1,4,0);return e?e:update(c,0x1d,1,1,0);}
 #define TRY(x) do {if((e=(x))!=0)goto fail;}while(0)
 static int reserved_page(rtw88_fw_context*c,const uint8_t*data,size_t n,uint8_t*scratch){
@@ -108,7 +109,10 @@ int rtw88_fw_download(rtw88_fw_context*c,const uint8_t*b,size_t n,uint8_t*scratc
  TRY(wr(c,0x210,4,BIT(2)));TRY(rd(c,FWCTRL,2,&fw));if((fw&0x50U)!=0x50U){e=error(c,EBADMSG);goto fail;}
  TRY(wr(c,FWCTRL,2,(fw|BIT(14))&~1U));TRY(cpu(c,1));
  TRY(error(c,c->bus.coex_write(c->bus.cookie,0x38,coex)));
- TRY(poll(c,FWCTRL,2,0xcfffU,0xc078U));
+ /* Firmware CPU start: 1000 x 10 us is only tens of ms on a fast USB host and
+  * timed out there (reported 0x80 after v1.0.8 retried); wait at least 250 ms,
+  * as Realtek's driver polls FW ready 5000 x 50 us. */
+ TRY(poll_n(c,FWCTRL,2,0xcfffU,0xc078U,5000U,50U));
  c->firmware_running=1;c->h2c_box=0;return 0;
 fail:
  if(mutated){

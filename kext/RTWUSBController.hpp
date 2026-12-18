@@ -390,6 +390,10 @@ private:
     /* AWDL off-channel state (see RTLRadioABI.h semantics) */
     uint32_t radioIdleChannel_ = 0;             /* parked channel while IDLE */
     rtw88_station_operating radioOffchSaved_{}; /* BSS operating state during a slot */
+    uint64_t awdlRxFrames_ = 0;                  /* AWDL-BSSID frames handed to the AirLayer hook */
+    int8_t awdlRxRssi_ = 0;
+    uint8_t awdlRxCh_ = 0;
+    void publishAwdlRxDiag();
     bool radioOffchCalibrated_ = false;          /* the BSS channel was calibrated when the slot began */
     uint8_t radioOffchState_ = 0;               /* 0 = none, 1 = AWDL slot active */
     uint8_t radioOffchChannel_ = 0;             /* channel the PHY sits on during the slot */

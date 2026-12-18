@@ -368,6 +368,7 @@ bool RTLAwdInterface::initWithController(RTLAirController *ctrl, const uint8_t m
 	_statPeersSent = 0;
 	_statPeersOff = false;
 	_statPeersRetryUs = 0;
+	_statRxUs = 0;
 	publishStatus(0, 0, false);
 	return true;
 }
@@ -3182,6 +3183,18 @@ void RTLAwdInterface::publishStatus(uint32_t peers, uint8_t ch, bool tick)
 	_statInit = true;
 	_statPeers = peers;
 	_statCh = ch;
+	/* Live receive counters (the log line comes only every 256 AFs): one
+	 * ioreg shows whether the peers' frames arrive at all. */
+	{
+		uint64_t now = awdlNowUs();
+		if (!tick || now >= _statRxUs + 1000000) {
+			char text[160];
+			snprintf(text, sizeof(text), "af %llu data %llu (up %llu bad %llu) other %llu dropped %llu",
+			         _rxAf, _rxData, _rxDataUp, _rxDataBad, _rxOther, _rxDropped);
+			setProperty("RTLAwdlRx", text);
+			_statRxUs = now;
+		}
+	}
 	if (!_statPeersOff && peers != _statPeersSent && _ctrl) {
 		uint64_t now = awdlNowUs();
 		if (now >= _statPeersRetryUs) {

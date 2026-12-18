@@ -1005,6 +1005,7 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
                  * AirDrop never routed to it (efi-awdl 2026-11-25). */
                 const uint8_t rxChannel=radioOffchState_&&radioOffchChannel_?radioOffchChannel_:r88Channel_;
                 radioAwdlHook_(radioAwdlHookCtx_,p.mpdu,p.mpdu_length,rssi,rxChannel);
+                ++awdlRxFrames_;awdlRxRssi_=rssi;awdlRxCh_=rxChannel;
                 continue;
             }
         }
@@ -1112,7 +1113,7 @@ void RTWUSBController::calibAction(OSObject*o,IOTimerEventSource*) {
 
     {
         int e=s->tick88();
-        if(e){s->report88RadioFault("periodic calibration",e,s->r88Channel_);s->core_.core_error=e;s->quiesce(false);}else s->calibTimer_->setTimeoutMS(2000);
+        if(e){s->report88RadioFault("periodic calibration",e,s->r88Channel_);s->core_.core_error=e;s->quiesce(false);}else{s->publishAwdlRxDiag();s->calibTimer_->setTimeoutMS(2000);}
         return;
     }
 }
@@ -2609,6 +2610,44 @@ IOReturn RTWUSBController::radioTx80211(const uint8_t *frame, uint32_t *len) {
     }
     publishAwdlTxDiag(false);
     return r;
+}
+
+/* Every 2 s while AWDL is attached: frames the chip delivered with the AWDL
+ * BSSID, and the RX filter state that decides it (RCR 0x608, MSR 0x102,
+ * RXFLTMAP mgmt 0x6a0 / data 0x6a4, port-1 BSSID 0x708). Reported: AirDrop
+ * found no peer while the Mac's own PSFs went out; this tells "the chip does
+ * not pass the peer's frames" from "AirLayer drops them". */
+void RTWUSBController::publishAwdlRxDiag() {
+    if (!radioAwdlHook_ && !radioAwdlPort_) return;
+    uint32_t rcr = 0, msr = 0, mgmt = 0, data = 0, b0 = 0, b5 = 0;
+    int e = r88Read(this, 0x608, 4, &rcr);
+    if (!e) e = r88Read(this, 0x102, 1, &msr);
+    if (!e) e = r88Read(this, 0x6a0, 2, &mgmt);
+    if (!e) e = r88Read(this, 0x6a4, 2, &data);
+    if (!e) e = r88Read(this, 0x708, 1, &b0);
+    if (!e) e = r88Read(this, 0x70d, 1, &b5);
+    char text[200];
+    snprintf(text, sizeof(text),
+             "frames %llu last rssi %d ch %u | hook %u port %u | rcr 0x%08x msr 0x%02x "
+             "fltmap mgmt 0x%04x data 0x%04x bssid1 %02x..%02x%s",
+             awdlRxFrames_, (int)awdlRxRssi_, (unsigned)awdlRxCh_, radioAwdlHook_ ? 1u : 0u,
+             radioAwdlPort_ ? 1u : 0u, rcr, msr, mgmt, data, b0, b5, e ? " (read failed)" : "");
+    setProperty("RTWAwdlRxDiag", text);
+    /* Wi-Fi/BT coexistence as the driver sees it: AirDrop discovery is BLE on
+     * the same antenna, and a coex that believes BT is off keeps the antenna
+     * for Wi-Fi (reported: AirDrop peers never woke, thin BLE scan). */
+    if (r88Coex_) {
+        rtw88_coex_status c{};
+        rtw88_coex_get_status(r88Coex_, &c);
+        char cx[220];
+        snprintf(cx, sizeof(cx),
+                 "active %u bt_disabled %u bt_info %u profiles 0x%x ble_scan %u init_scan %u | "
+                 "table %u tdma %u share_ant %u 5g %u bt_rssi %u | runs %u err %d",
+                 c.active, c.bt_disabled, c.bt_info_events, c.bt_profiles, c.bt_ble_scan_type,
+                 c.bt_init_scan, c.table, c.tdma, c.share_ant, c.under_5g, c.bt_rssi,
+                 c.policy_runs, c.error);
+        setProperty("RTWCoexDiag", cx);
+    }
 }
 
 void RTWUSBController::publishAwdlTxDiag(bool force) {

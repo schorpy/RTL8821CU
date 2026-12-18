@@ -152,6 +152,21 @@ which happens when macOS turns Wi-Fi on and asks for the first scan. Check:
    `run: rates`) and shows the radio's state at that moment. Please include it in an issue,
    together with the AirLayer log:
    `ioreg -l -w0 | grep '"RTLAirLayerLog"' | head -1 | tr ',' '\n' | tail -40`
+5. AirDrop finds no one: open AirDrop on the other device (unlocked, next to
+   the Mac) and run, about 30 seconds later:
+
+   ```
+   ioreg -l -w0 | grep -oE '"(RTWAwdlRxDiag|RTLAwdlRx|RTWCoexDiag)" = "[^"]*"'
+   ```
+
+   `RTWAwdlRxDiag` counts the AirDrop frames the adapter received (with the
+   receive filter registers), `RTLAwdlRx` how many of them the AirLayer
+   accepted, and `RTWCoexDiag` how the driver shares the antenna with
+   Bluetooth. `frames 0` while the other device is in AirDrop means it never
+   started AirDrop towards this Mac: AirDrop first finds devices over
+   Bluetooth LE. Known case: no frames at all while the Mac is connected to
+   that iPhone's own Personal Hotspot, although they did arrive there at other
+   times (under investigation).
 
 ## Origin
 

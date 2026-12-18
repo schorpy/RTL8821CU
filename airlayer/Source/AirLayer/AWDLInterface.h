@@ -615,6 +615,7 @@ private:
 	uint32_t _statPeersSent;    /* the count the radio has */
 	bool _statPeersOff;         /* the radio has no rtlRadioAwdlPeers */
 	uint64_t _statPeersRetryUs; /* a refused call is not repeated before this */
+	uint64_t _statRxUs;         /* RTLAwdlRx last published (once a second) */
 	void noteDataPeer(const uint8_t *mac, uint64_t now);
 	uint32_t dataPeers(uint64_t now) const;
 	void publishStatus(uint32_t peers, uint8_t ch, bool tick);
