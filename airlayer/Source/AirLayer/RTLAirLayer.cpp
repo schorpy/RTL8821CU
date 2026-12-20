@@ -222,6 +222,11 @@ void rtl_pool_free(void *pool, void *pkt)
 	__asm("__ZN25IOSkywalkPacketBufferPool16deallocatePacketEP15IOSkywalkPacket");
 IOReturn rtl_rxcomp_enqueue(void *q, void *const *pkts, uint32_t n, uint32_t opts)
 	__asm("__ZN26IOSkywalkRxCompletionQueue14enqueuePacketsEPKP15IOSkywalkPacketjj");
+/* Async (options 1): bumps the request count and signals the work loop;
+ * checkForWork then clears the stall bit legacyDequeue set when our action
+ * returned 0, and offers the ring again (disassembled, 25G429). */
+IOReturn rtl_txsub_requestDequeue(void *q, void *refCon, uint32_t opts)
+	__asm("__ZN26IOSkywalkTxSubmissionQueue14requestDequeueEPvj");
 IOReturn rtl_txcomp_enqueue(void *q, void *const *pkts, uint32_t n, uint32_t opts)
 	__asm("__ZN26IOSkywalkTxCompletionQueue14enqueuePacketsEPKP15IOSkywalkPacketjj");
 }
@@ -278,6 +283,9 @@ enum {
 #define kScanMax            64
 #define kRxQueueMax         512     /* frames waiting for the drain thread call */
 #define kRxBatch            64      /* per RxCompletion enqueue (must be < capacity) */
+#define kTxQueueMax         32      /* frames waiting for the TX drain; more stay in Skywalk (paused), whose queue prioritizes: a FIFO of 256 added ~100 ms under upload */
+#define kTxBusyRetryUs      1000    /* radio busy (its send queue full): retry the held frame after this */
+#define kRadioTxDropped     0x0001  /* kIOReturnOutputDropped (IOOutputQueue.h): radio freed the frame */
 #define kPoolNoSleep        1       /* allocatePacket option: kern_pbufpool_alloc_nosleep */
 #define kIfaceId            1
 #define kRoleSta            1
@@ -457,29 +465,44 @@ IOReturn RTLAirInterface::txAction(OSObject *owner, void *, void *const *pkts,
 	RTLAirInterface *me = OSDynamicCast(RTLAirInterface, owner);
 	if (!me || !count)
 		return 0;
-	for (uint32_t i = 0; i < count; i++) {
-		void *pkt = pkts[i];
+	/* Returns how many we took. Fewer than count makes legacyDequeue offer the
+	 * rest again at once; 0 stalls the queue, with the frames still in its
+	 * ring, until the TX drain frees room and calls wakeTx. Nothing is dropped
+	 * for a full queue. */
+	uint32_t done = 0;
+	for (; done < count; done++) {
+		void *pkt = pkts[done];
 		if (!me->_ctrl->dataPathEnabled())
 			continue;
 		if (!rtl_pkt_bufcount(pkt))             /* no buffer attached: nothing to read */
 			continue;
 		uint32_t len = rtl_pkt_len(pkt);
 		const uint8_t *data = (const uint8_t *)(uintptr_t)(rtl_pkt_base(pkt) + rtl_pkt_off(pkt));
+		if (len < 14 || len > 2304)
+			continue;
+		if (!me->_ctrl->txRoom())
+			break;
 		mbuf_t m = nullptr;
-		if (len < 14 || len > 2304 ||
-		    mbuf_allocpacket(MBUF_DONTWAIT, len, nullptr, &m) != 0)
+		if (mbuf_allocpacket(MBUF_DONTWAIT, len, nullptr, &m) != 0)
 			continue;
 		if (mbuf_copyback(m, 0, len, data, MBUF_DONTWAIT) != 0) {
 			mbuf_freem(m);
 			continue;
 		}
 		mbuf_pkthdr_setlen(m, len);
-		me->_ctrl->transmit(m);                /* consumes m */
+		me->_ctrl->queueTx(m);                 /* consumes m; sent by the TX drain */
 	}
 	/* enqueuePackets wants count < queue capacity: hand back in chunks */
-	for (uint32_t done = 0; done < count; done += 64)
-		rtl_txcomp_enqueue(me->_txCompQ, pkts + done, count - done > 64 ? 64 : count - done, 0);
-	return (IOReturn)count;
+	for (uint32_t i = 0; i < done; i += 64)
+		rtl_txcomp_enqueue(me->_txCompQ, pkts + i, done - i > 64 ? 64 : done - i, 0);
+	return (IOReturn)done;
+}
+
+void RTLAirInterface::wakeTx()
+{
+	void *q = _txSubQ;
+	if (q)
+		rtl_txsub_requestDequeue(q, nullptr, 1);
 }
 
 /*
@@ -1516,15 +1539,27 @@ IOReturn RTLAirController::linkStatus(struct rtl_radio_status *st)
 	return st->state == RTL_RADIO_S_LINKED ? kIOReturnSuccess : ERR_NOT_ASSOCIATED;
 }
 
-void RTLAirController::transmit(mbuf_t m)
+bool RTLAirController::transmit(mbuf_t m)
 {
 	IOService *rad = _radio;
 	if (!rad || !_symTx) {
 		mbuf_freem(m);
-		return;
+		return true;
 	}
-	rad->callPlatformFunction(_symTx, false, m, nullptr, nullptr, nullptr);
-	countTx();
+	IOReturn r = rad->callPlatformFunction(_symTx, false, m, nullptr, nullptr, nullptr);
+	/* The radio consumes m on success and on kIOReturnOutputDropped
+	 * (kRadioTxDropped). kIOReturnBusy: its send queue is full and m is
+	 * still ours: the drain keeps it and retries (backpressure, no loss).
+	 * Not admitted or no gate: m is still ours and is freed here. */
+	if (r == kIOReturnSuccess) {
+		countTx();
+	} else if (r == kIOReturnBusy) {
+		return false;
+	} else if (r != kRadioTxDropped) {
+		mbuf_freem(m);
+		__atomic_fetch_add(&_txRefused, 1, __ATOMIC_RELAXED);
+	}
+	return true;
 }
 
 IOReturn RTLAirController::radioTx80211(const uint8_t *frame, uint32_t *len)
@@ -1732,6 +1767,248 @@ void RTLAirController::flushRx()
 	IOLockUnlock(_rxLock);
 	if (chain)
 		mbuf_freem_list(chain);
+}
+
+/*
+ * Runs on the IO80211 work queue (txAction). Only queues the frame: sending
+ * it here waited on the radio's gate for every frame of the batch while the
+ * work queue was held, and the RX completion queue needs that same gate.
+ */
+/* Small frames that something waits on: ARP, ICMP/ICMPv6, TCP without
+ * payload (ACK/SYN/FIN/RST) and small UDP (DNS, games, voice). Sending them
+ * ahead of bulk upload keeps pings and page loads fast during an upload.
+ * TCP with payload is never moved, so no TCP flow is reordered. */
+static bool rtl_tx_is_priority(mbuf_t m)
+{
+	size_t len = mbuf_pkthdr_len(m);
+	if (len < 14 || len > 160)
+		return false;
+	uint8_t h[96];
+	size_t n = len < sizeof(h) ? len : sizeof(h);
+	if (mbuf_copydata(m, 0, n, h) != 0)
+		return false;
+	uint16_t type = (uint16_t)(h[12] << 8 | h[13]);
+	if (type == 0x0806)                         /* ARP */
+		return true;
+	uint8_t proto;
+	size_t l4, l3end;
+	if (type == 0x0800) {
+		if (n < 34 || (h[14] >> 4) != 4)
+			return false;
+		size_t ihl = (size_t)(h[14] & 0x0f) * 4;
+		if (ihl < 20)
+			return false;
+		proto = h[23];
+		l4 = 14 + ihl;
+		l3end = 14 + (size_t)(h[16] << 8 | h[17]);   /* IP total length */
+	} else if (type == 0x86DD) {
+		if (n < 54)
+			return false;
+		proto = h[20];                          /* no extension headers: else not priority */
+		l4 = 54;
+		l3end = 54 + (size_t)(h[18] << 8 | h[19]);   /* payload length */
+	} else {
+		return false;
+	}
+	if (proto == 1 || proto == 58)              /* ICMP, ICMPv6 */
+		return true;
+	if (proto == 17)                            /* UDP: already <= 160 bytes */
+		return true;
+	if (proto == 6) {                           /* TCP: only without payload */
+		if (n < l4 + 13)
+			return false;
+		size_t doff = (size_t)(h[l4 + 12] >> 4) * 4;
+		return doff >= 20 && l3end <= l4 + doff;
+	}
+	return false;
+}
+
+void RTLAirController::queueTx(mbuf_t m)
+{
+	if (!_txLock || !_txDrain) {
+		mbuf_freem(m);
+		return;
+	}
+	bool prio = rtl_tx_is_priority(m);
+	bool kick = false;
+	IOLockLock(_txLock);
+	/* No count check here: txAction already asked txRoom(), and a busy
+	 * requeue by the drain may briefly push the count past kTxQueueMax.
+	 * Dropping then lost frames for nothing (19 in the 2026-12-20 test). */
+	if (!_stopping && _dataHooked) {
+		mbuf_setnextpkt(m, nullptr);
+		if (prio) {
+			if (_txPrioTail)
+				mbuf_setnextpkt(_txPrioTail, m);
+			else
+				_txPrioHead = m;
+			_txPrioTail = m;
+			_txPrio++;
+		} else {
+			if (_txTail)
+				mbuf_setnextpkt(_txTail, m);
+			else
+				_txHead = m;
+			_txTail = m;
+		}
+		if (++_txCount > _txMaxDepth)
+			_txMaxDepth = _txCount;
+		_txQueued++;
+		if (!_txScheduled) {
+			_txScheduled = true;
+			kick = true;
+		}
+		m = nullptr;
+	} else {
+		_txDropped++;
+	}
+	IOLockUnlock(_txLock);
+	if (m)
+		mbuf_freem(m);
+	else if (kick)
+		thread_call_enter(_txDrain);
+}
+
+/* Under _txLock: both lists as one chain, priority frames first. */
+static inline mbuf_t rtl_tx_take(mbuf_t &ph, mbuf_t &pt, mbuf_t &h, mbuf_t &t)
+{
+	mbuf_t chain;
+	if (ph) {
+		mbuf_setnextpkt(pt, h);
+		chain = ph;
+	} else {
+		chain = h;
+	}
+	ph = pt = h = t = nullptr;
+	return chain;
+}
+
+bool RTLAirController::txRoom()
+{
+	if (!_txLock)
+		return false;
+	IOLockLock(_txLock);
+	bool room = _txCount < kTxQueueMax;
+	if (!room) {
+		_txStalled = true;              /* the drain is scheduled: count > 0 */
+		_txStalls++;
+	}
+	IOLockUnlock(_txLock);
+	return room;
+}
+
+/* The only sender: runs until the queue is empty, then clears _txScheduled
+ * under the lock, so the next queueTx starts a new drain. */
+void RTLAirController::txDrainEntry(thread_call_param_t p0, thread_call_param_t)
+{
+	RTLAirController *me = (RTLAirController *)p0;
+	for (;;) {
+		IOLockLock(me->_txLock);
+		mbuf_t chain = rtl_tx_take(me->_txPrioHead, me->_txPrioTail, me->_txHead, me->_txTail);
+		me->_txCount = 0;
+		bool wake = false;
+		if (chain) {
+			me->_txDrains++;
+		} else {
+			me->_txScheduled = false;
+			wake = me->_txStalled;     /* empty: certainly room */
+		}
+		if (wake) {
+			me->_txStalled = false;
+			me->_txWakes++;
+		}
+		IOLockUnlock(me->_txLock);
+		if (wake && me->_iface && !me->_stopping)
+			me->_iface->wakeTx();
+		if (!chain)
+			break;
+		uint64_t sent = 0, dropped = 0;
+		while (chain) {
+			mbuf_t m = chain;
+			chain = mbuf_nextpkt(m);
+			mbuf_setnextpkt(m, nullptr);
+			if (me->_stopping || !me->_dataHooked) {
+				mbuf_freem(m);
+				dropped++;
+				continue;
+			}
+			if (me->transmit(m)) {         /* waits on the radio's gate */
+				sent++;
+				continue;
+			}
+			/* Radio busy: put m and the rest back in front of anything
+			 * queued meanwhile, keep _txScheduled (this drain still owns
+			 * sending) and retry shortly. The count stays high, so txAction
+			 * keeps Skywalk paused: the backlog waits in its queue. */
+			mbuf_setnextpkt(m, chain);
+			mbuf_t last = m;
+			uint32_t held = 1;
+			while (mbuf_nextpkt(last)) {
+				last = mbuf_nextpkt(last);
+				held++;
+			}
+			IOLockLock(me->_txLock);
+			mbuf_setnextpkt(last, me->_txHead);
+			if (!me->_txHead)
+				me->_txTail = last;
+			me->_txHead = m;
+			me->_txCount += held;
+			me->_txBusy++;
+			me->_txSent += sent;
+			me->_txDropped += dropped;
+			IOLockUnlock(me->_txLock);
+			uint64_t deadline;
+			clock_interval_to_deadline(kTxBusyRetryUs, kMicrosecondScale, &deadline);
+			thread_call_enter_delayed(me->_txDrain, deadline);
+			me->publishTxQueue();
+			return;
+		}
+		IOLockLock(me->_txLock);
+		me->_txSent += sent;
+		me->_txDropped += dropped;
+		/* The whole batch went to the radio: room again, restart Skywalk. */
+		wake = me->_txStalled;
+		if (wake) {
+			me->_txStalled = false;
+			me->_txWakes++;
+		}
+		IOLockUnlock(me->_txLock);
+		if (wake && me->_iface && !me->_stopping)
+			me->_iface->wakeTx();
+	}
+	me->publishTxQueue();
+}
+
+void RTLAirController::flushTx()
+{
+	if (!_txLock)
+		return;
+	IOLockLock(_txLock);
+	mbuf_t chain = rtl_tx_take(_txPrioHead, _txPrioTail, _txHead, _txTail);
+	_txDropped += _txCount;
+	_txCount = 0;
+	_txScheduled = false;
+	_txStalled = false;              /* stopping: nothing to restart */
+	IOLockUnlock(_txLock);
+	if (chain)
+		mbuf_freem_list(chain);
+}
+
+/* At most once a second, from the drain thread call (never under a lock). */
+void RTLAirController::publishTxQueue()
+{
+	uint64_t now = uptimeMs();
+	char text[256];
+	IOLockLock(_txLock);
+	bool due = now - _txPublishMs >= 1000;
+	if (due) {
+		_txPublishMs = now;
+		snprintf(text, sizeof(text), "queued %llu prio %llu sent %llu dropped %llu refused %llu busy %llu stalls %llu wakes %llu drains %llu maxdepth %u",
+		    _txQueued, _txPrio, _txSent, _txDropped, (unsigned long long)_txRefused, _txBusy, _txStalls, _txWakes, _txDrains, _txMaxDepth);
+	}
+	IOLockUnlock(_txLock);
+	if (due)
+		setProperty("RTLAirTxQueue", text);
 }
 
 /* rtlair=2: while linked, the radio's frames go through this interface and en2 goes inactive. */
@@ -2010,13 +2287,15 @@ bool RTLAirController::start(IOService *provider)
 		_mac[0] |= 0x02;
 	_lock = IOLockAlloc();
 	_rxLock = IOLockAlloc();
+	_txLock = IOLockAlloc();
 	_awdlLock = IOLockAlloc();
 	_poll = thread_call_allocate(&RTLAirController::pollEntry, this);
 	_rxDrain = thread_call_allocate(&RTLAirController::rxDrainEntry, this);
+	_txDrain = thread_call_allocate(&RTLAirController::txDrainEntry, this);
 	_anchorCall = thread_call_allocate(&RTLAirController::anchorEntry, this);
 	_scan = (struct rtl_radio_bss *)IOMalloc(sizeof(*_scan) * kScanMax);
 	_regInfo = (uint8_t *)IOMalloc(REGINFO_SIZE);
-	if (!_symTx || !_lock || !_rxLock || !_awdlLock || !_poll || !_rxDrain ||
+	if (!_symTx || !_lock || !_rxLock || !_txLock || !_awdlLock || !_poll || !_rxDrain || !_txDrain ||
 	    !_anchorCall || !_scan || !_regInfo) {
 		LOG("allocation failed");
 		setRadio(nullptr);
@@ -2112,6 +2391,9 @@ void RTLAirController::quiesce()
 	if (_rxDrain)
 		thread_call_cancel_wait(_rxDrain);
 	flushRx();
+	if (_txDrain)
+		thread_call_cancel_wait(_txDrain);
+	flushTx();
 }
 
 void RTLAirController::stop(IOService *provider)
@@ -2142,6 +2424,10 @@ void RTLAirController::free()
 		thread_call_free(_rxDrain);
 		_rxDrain = nullptr;
 	}
+	if (_txDrain) {
+		thread_call_free(_txDrain);
+		_txDrain = nullptr;
+	}
 	if (_anchorCall) {
 		thread_call_free(_anchorCall);
 		_anchorCall = nullptr;
@@ -2161,6 +2447,10 @@ void RTLAirController::free()
 	if (_rxLock) {
 		IOLockFree(_rxLock);
 		_rxLock = nullptr;
+	}
+	if (_txLock) {
+		IOLockFree(_txLock);
+		_txLock = nullptr;
 	}
 	destroyAwdlInterface();
 	if (_awdlLock) {

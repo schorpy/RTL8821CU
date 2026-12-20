@@ -253,7 +253,7 @@ void RTWUSBController::busStop(void*p) {
     
     s->recordFamilyCleanup(cleanup);s->freeTransfers();
 }
-int RTWUSBController::busBusy(void*p) { return owner(p)->hasFreeTX()?0:1; }
+int RTWUSBController::busBusy(void*p) { auto*s=owner(p);if(s->hasFreeTX())return 0;++s->txSlotWaits_;return 1; }
 void RTWUSBController::nextScan(void*p) { auto*s=owner(p);if(s->running_&&!s->stopping_)s->scanTimer_->setTimeoutMS(200); }
 void RTWUSBController::cancelScan(void*p) { auto*s=owner(p);if(s->scanTimer_)s->scanTimer_->cancelTimeout(); }
 void RTWUSBController::nextCalibration(void*p) { auto*s=owner(p);if(s->running_&&!s->stopping_)s->calibTimer_->setTimeoutMS(2000); }
@@ -514,7 +514,7 @@ void RTWUSBController::freeTransfers() {
 bool RTWUSBController::hasFreeTX() const {
     if(!running_||stopping_||!present_||usbError_!=kIOReturnSuccess)return false;
     IOInterruptState lock=IOSimpleLockLockDisableInterrupt(completionLock_);bool available=false;
-    for(unsigned i=RXSlots;i<RTW_TRANSFER_SLOTS;i++)if(!(ledger_.pending&(1U<<i))){available=true;break;}
+    for(unsigned i=RXSlots;i<RXSlots+TXDataSlots;i++)if(!(ledger_.pending&(1U<<i))){available=true;break;}
     IOSimpleLockUnlockEnableInterrupt(completionLock_,lock);return available;
 }
 int RTWUSBController::submit(unsigned index,IOUSBHostPipe*pipe,uint32_t length) {
@@ -1017,7 +1017,8 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
         else if(p.crc_error)drop=&rxDiag_.crcDrops;
         else if(p.icv_error)drop=&rxDiag_.icvDrops;
         else if((admissionReason=rtw_92e_rx_frame_reason(p.mpdu,p.mpdu_length,authorizedHT,
-                core_.sc_ic.ic_myaddr,peer))!=RTW_RX_ADMIT)drop=&rxDiag_.invalidFrameDrops;
+                core_.sc_ic.ic_myaddr,peer))!=RTW_RX_ADMIT&&
+                !(testNoRxFilter_&&admissionReason==RTW_RX_REJECT_RECEIVER))drop=&rxDiag_.invalidFrameDrops;
         else if(frame.security_code&&!frame.sw_decrypt_required)drop=&rxDiag_.hardwareDecryptDrops;
         if(drop){
             /* Hardware/FW TX feedback is independent of this received copy.
@@ -1062,6 +1063,16 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
             ++*drop;rxErrors_++;stats_->inputErrors++;continue;
         }
         if((p.mpdu[0]&IEEE80211_FC0_TYPE_MASK)==IEEE80211_FC0_TYPE_CTL)++rxBARPackets_;
+        {   /* Frame shape of admitted frames (freeze investigation): A-MSDU
+             * present bit in QoS data, and MPDU sizes above 2304 bytes. */
+            const uint8_t*w=p.mpdu;const size_t L=p.mpdu_length;
+            if(L>rxMaxMPDU_)rxMaxMPDU_=L;
+            if(L>2304U)++rxLargeMPDUs_;
+            if((w[0]&0x0cU)==0x08U&&(w[0]&0x80U)){
+                const size_t q=((w[1]&3U)==3U)?30U:24U;
+                if(L>q+1U&&(w[q]&0x80U))++rxAMSDUs_;
+            }
+        }
         observeReceivedRate(p);
         if(p.mpdu[1]&IEEE80211_FC1_PROTECTED)++rxDiag_.protectedMPDUs;
         /* Beacons establish RF freshness throughout WPA2 key exchange, before
@@ -1356,6 +1367,23 @@ void RTWUSBController::publishRXCounters() {
     publish("RTWDiagRXInvalidFrameDrops",rxDiag_.invalidFrameDrops);
     publish("RTWDiagRXErrors",rxErrors_);
     publish("RTWDiagRXAggregates",rxDiag_.aggregates);
+    publish("RTWDiagRXAMSDUs",rxAMSDUs_);
+    publish("RTWDiagRXLargeMPDUs",rxLargeMPDUs_);
+    publish("RTWDiagRXMaxMPDU",rxMaxMPDU_);
+    const auto&s=core_.sc_ic.ic_stats;
+    publish("RTWDiagNet80211RXDecapErrors",s.is_rx_decap);
+    publish("RTWDiagNet80211RXBANoBuffer",s.is_ht_rx_ba_no_buf);
+    publish("RTWDiagNet80211RXBAFramesLost",s.is_ht_rx_ba_frame_lost);
+    publish("RTWDiagNet80211RXBAWindowGapTimeouts",s.is_ht_rx_ba_window_gap_timeout);
+    publish("RTWDiagNet80211RXBAWindowJumps",s.is_ht_rx_ba_window_jump);
+    publish("RTWDiagNet80211RXBATimeouts",s.is_ht_rx_ba_timeout);
+    publish("RTWDiagTXPackets",txPackets_);
+    publish("RTWDiagTXErrors",txErrors_);
+    publish("RTWDiagTXQueueDrops",txQueueDrops_);
+    publish("RTWDiagTXUSBTransferErrors",txUSBTransferErrors_);
+    publish("RTWDiagTXAMPDUPackets",txAMPDUPackets_);
+    publish("RTWDiagTXSlotWaits",txSlotWaits_);publish("RTWDiagTXReservedSlotUses",txReservedUsed_);
+    publish("RTWDiagAwdlTimingRefused",txAwdlMgmtRefused_);publish("RTWDiagRadioTxBusy",radioTxBusy_);publish("RTWDiagAwdlDataRefused",txAwdlDataRefused_);
 }
 void RTWUSBController::publishDiagnostics() {
     /* Control status is polled under the driver's gate. Publish counters here,
@@ -1911,6 +1939,17 @@ bool RTWUSBController::start(IOService*provider) {
     if(!super::start(provider)){reportStartStage("network-super-start",kIOReturnError);releasePlatform();return false;}
     // Immutable identity is published once, independently of periodic counters.
     setProperty("RTWDiagDriverBuild",(unsigned long long)67,64);
+    /* Test switches for the freeze investigation (reported on v1.0.11+). */
+    {
+        uint32_t v=1;
+        testNoAap_=PE_parse_boot_argn("rtwaap",&v,sizeof(v))&&v==0;
+        v=1;
+        testNoRxFilter_=PE_parse_boot_argn("rtwrxfilter",&v,sizeof(v))&&v==0;
+        char sw[96];
+        snprintf(sw,sizeof(sw),"aap %s, rxfilter %s",testNoAap_?"off (rtwaap=0)":"on",
+                 testNoRxFilter_?"off (rtwrxfilter=0)":"on");
+        setProperty("RTWTestSwitches",sw);
+    }
     usb_=OSDynamicCast(IOUSBHostInterface,provider);
     if(!usb_||!usb_->open(this)){reportStartStage("usb-open",kIOReturnNotOpen);releasePlatform();super::stop(provider);markTeardownReady();return false;}
     usbOpened_=present_=true;
@@ -2272,7 +2311,8 @@ int RTWUSBController::awdl88Rcr() {
      * Software drops non-AWDL unicast for other stations. */
     if (radioAwdlPort_) {
         want &= ~0x40u;
-        want |= 0x01u;
+        if (testNoAap_) want &= ~0x01u;  /* test: hardware unicast filter stays on */
+        else want |= 0x01u;
     } else {
         want &= ~0x01u;                 /* station mode never sets AAP */
         if (r88Station_.state == RTW88_STATION_RUN)
@@ -2625,6 +2665,11 @@ IOReturn RTWUSBController::radioTx(mbuf_t packet) {
     if (stopping_ || !authorized()) { mbuf_freem(packet); return kIOReturnOutputDropped; }
     auto *queue = core_.sc_ic.ic_if.if_snd.queue;
     if (!queue) { mbuf_freem(packet); return kIOReturnOutputDropped; }
+    /* Backpressure for the layer: if_snd holds 2048, which at hotspot speed
+     * is a second of upload ahead of every ping (2026-12-20: 649 ms). Keep
+     * at most RadioTxQueueMax here; busy leaves the frame with the layer,
+     * which retries and pauses Skywalk, whose own queue prioritizes. */
+    if (queue->getSize() >= RadioTxQueueMax) { ++radioTxBusy_; return kIOReturnBusy; }
     if (!queue->lockEnqueue(packet)) {
         /* ABI consumers retry; keep the frame with the caller on stall. */
         return kIOReturnBusy;
@@ -2814,12 +2859,21 @@ IOReturn RTWUSBController::radioTx80211Inner(const uint8_t *frame, uint32_t *len
                                                                 : r88Channel_;
     if (!txChannel) return kIOReturnBusy;
 
+    /* TX slots: infra data stops at TXDataSlots (10), AWDL data at 11; the
+     * last slot stays for AWDL management (PSF/MIF sync frames), which keep
+     * the peers in step and were refused while AirDrop's own data filled
+     * every slot (2026-12-20: fail 338, all 0xe00002be, len 112). */
+    const unsigned slotLimit = data ? RXSlots + TXDataSlots + 1 : RTW_TRANSFER_SLOTS;
     unsigned index = RTW_TRANSFER_SLOTS;
     IOInterruptState lock = IOSimpleLockLockDisableInterrupt(completionLock_);
-    for (unsigned i = RXSlots; i < RTW_TRANSFER_SLOTS; ++i)
+    for (unsigned i = RXSlots; i < slotLimit; ++i)
         if (!(ledger_.pending & (1U << i))) { index = i; break; }
     IOSimpleLockUnlockEnableInterrupt(completionLock_, lock);
-    if (index == RTW_TRANSFER_SLOTS) return kIOReturnNoResources;
+    if (index == RTW_TRANSFER_SLOTS) {
+        if (data) ++txAwdlDataRefused_; else ++txAwdlMgmtRefused_;
+        return kIOReturnNoResources;
+    }
+    if (index >= RXSlots + TXDataSlots) ++txReservedUsed_;
 
     uint32_t chunks = 0;
     mbuf_t packet = nullptr;

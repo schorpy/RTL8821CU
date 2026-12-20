@@ -78,6 +78,7 @@ public:
 	uintptr_t getSupportedMediaArray(unsigned int *media, unsigned int *count) override;
 	uintptr_t disable(unsigned int opts) override;
 	void rxFrames(mbuf_t chain);
+	void wakeTx();                  /* restart a TxSubmission queue our txAction stalled */
 
 	/* WCL requests */
 	IOReturn setWCL_SCAN_REQ(apple80211ScanRequest *req) override;
@@ -198,7 +199,9 @@ public:
 	void countRx(uint32_t n) { __atomic_fetch_add(&_rxPkts, n, __ATOMIC_RELAXED); }
 	uint64_t trafficPkts() const { return (uint64_t)(_txPkts + _rxPkts); }
 	uint8_t _roamProfile[384];      /* airportd's APPLE80211_IOC_ROAM_PROFILE, read back as set */
-	void transmit(mbuf_t m);
+	bool transmit(mbuf_t m);        /* false = radio busy: m NOT consumed, caller retries */
+	void queueTx(mbuf_t m);         /* from txAction: queue only, never waits on the radio */
+	bool txRoom();                  /* false = queue full: txAction pauses, the drain wakes it */
 	bool dataPathEnabled() const { return _dataHooked; }
 	RTLAirInterface *staInterface() const { return _iface; }
 	bool joinAllowed() const { return _armed >= 2; }
@@ -271,6 +274,21 @@ private:
 	mbuf_t _rxHead, _rxTail;
 	uint32_t _rxCount;
 
+	/* TX frames from the interface's TxSubmission action, sent to the radio
+	 * on a thread call: the action runs on the IO80211 work queue, which the
+	 * RX completion queue also needs, so it must not wait on the radio's gate.
+	 * One drain at a time (_txScheduled) keeps the frames in order. */
+	thread_call_t _txDrain;
+	IOLock *_txLock;
+	mbuf_t _txHead, _txTail;
+	mbuf_t _txPrioHead, _txPrioTail;  /* small latency-sensitive frames, sent before _txHead */
+	uint32_t _txCount, _txMaxDepth;
+	bool _txScheduled;
+	uint64_t _txQueued, _txSent, _txDropped, _txDrains, _txPublishMs;
+	volatile uint64_t _txRefused;   /* radio returned busy / not admitted: freed here */
+	bool _txStalled;                /* txAction left frames in Skywalk's ring */
+	uint64_t _txStalls, _txWakes, _txBusy, _txPrio;
+
 	/* CoreCapture objects IO80211Controller::start requires (see createCoreCapture). */
 	IOWorkLoop *_ccWorkLoop;
 	OSObject *_ccLogPipe, *_ccLogStream;
@@ -294,6 +312,9 @@ private:
 	static void rxHook(void *ctx, void *m);
 	static void rxDrainEntry(thread_call_param_t p0, thread_call_param_t p1);
 	void flushRx();
+	static void txDrainEntry(thread_call_param_t p0, thread_call_param_t p1);
+	void flushTx();
+	void publishTxQueue();
 	/* Radio gone and not back in time: the interfaces get the root domain
 	 * as power parent, so en2 stays powered and its ioctls answer. */
 	thread_call_t _anchorCall;

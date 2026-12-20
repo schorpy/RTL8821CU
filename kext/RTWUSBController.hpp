@@ -66,7 +66,7 @@ protected:
     bool configureInterface(IONetworkInterface *) override;
     IOOutputQueue *createOutputQueue() override;
 private:
-    enum { RXSlots = 4, TXCapacity = 4352 };
+    enum { RXSlots = 4, TXCapacity = 4352, TXDataSlots = 10, RadioTxQueueMax = 32 }; /* TX slots 14,15: AWDL/control only */
     enum GateOperation { Initialize = 1, Shutdown, Enable, Disable, Output,
                          Control, Terminated, Sleep, Wake, TeardownReady, RadioABI };
     struct Transfer {
@@ -156,6 +156,10 @@ private:
     } rateControl_{};
     bool rateTransportFresh_ = false;
     uint64_t txHTPackets_ = 0, txAMPDUPackets_ = 0, rxBARPackets_ = 0;
+    uint64_t rxAMSDUs_ = 0, rxLargeMPDUs_ = 0, rxMaxMPDU_ = 0;   /* frame shape (freeze investigation) */
+    uint64_t txSlotWaits_ = 0, txReservedUsed_ = 0;              /* data held back / reserved TX slot used */
+    uint64_t txAwdlMgmtRefused_ = 0, txAwdlDataRefused_ = 0;     /* AWDL frames refused: no TX slot */
+    uint64_t radioTxBusy_ = 0;                                   /* rtlRadioTx answered busy (queue at RadioTxQueueMax) */
     static int ampduRXStart(ieee80211com *, ieee80211_node *, uint8_t);
     static int ampduTXStart(ieee80211com *, ieee80211_node *, uint8_t);
     static void ampduRXStop(ieee80211com *, ieee80211_node *, uint8_t);
@@ -396,6 +400,8 @@ private:
     int apply88AwdlPort(bool on);
     int awdl88Rcr();
     bool radioAwdlPort_ = false;                /* port 1 ad-hoc on the AWDL BSSID */
+    bool testNoAap_ = false;                    /* boot-arg rtwaap=0: never set RCR_AAP */
+    bool testNoRxFilter_ = false;               /* boot-arg rtwrxfilter=0: v1.0.10 RX admission */
     uint8_t radioAwdlPortMac_[6]{};             /* awdl0's MAC for REG_MACID1 */
     void radioAwdlNullFrame(uint8_t);
     uint16_t radioNextSeq_ = 0;
