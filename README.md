@@ -36,12 +36,26 @@ Three kexts, each in its own folder:
 | Nearby networks kept in the Wi-Fi menu | ✅ (what the radio hears) |
 | Activity LED (on with Wi-Fi, blinks with traffic) | ✅ |
 | Bluetooth | ✅ |
-| AirDrop iPhone → Mac | ✅ at ~10–50 cm |
+| AirDrop iPhone → Mac | ✅ at ~10–50 cm, a photo in ~2 s |
 | AirDrop Mac → iPhone | ✅ with the iPhone set to **Everyone for 10 Minutes** |
+| AirDrop with no Wi-Fi network joined | ✅ (finding each other can take a few tries) |
+| Unplugging / replugging the adapter while running | ✅ |
 | AirDrop at 1 m or more | ❌ not reliable yet |
 
 Use a **5 GHz network**, ideally on channel 149, the AirDrop channel. A USB
 extension cable that puts the adapter in the open helps range.
+
+Where the adapter sits matters more than anything else for AirDrop: AirDrop
+first finds devices over the adapter's Bluetooth (4.2, low power), and the
+iPhone only starts when it hears the Mac well. In tests a rear port next to the
+HDMI cable gave about 30 dB less Bluetooth signal than a front port at the same
+distance. Use a front port or an extension cable, away from HDMI and USB 3
+cables.
+
+By default the radio uses the lowest transmit power allowed in any country
+(on 5 GHz channel 149 that is 7 dBm). `rtwregd=<region>` selects your
+country's power table instead; see the boot-arg table below. Choosing the
+region is your responsibility.
 
 For Mac → iPhone, set the iPhone's AirDrop to **Everyone for 10 Minutes**
 (it switches itself back to Contacts Only). In Contacts Only mode the iPhone
@@ -121,6 +135,7 @@ Keep a known-good EFI to fall back to while testing.
 | `rtlawdl_mcc=1` | serve AirDrop time slots while connected to Wi-Fi |
 | `rtlawdl_ratemax=2` | cap AirDrop data at 24 Mb/s (more robust at a distance) |
 | `rtlairtrust=<build>` | start the AirLayer on a macOS build not yet in its validated list |
+| `rtwregd=<region>` | optional transmit power table: `world` (default, lowest of all), `fcc`, `etsi`, `mkk`, `ic`, `kcc`, `acma`, `chile`, `ukraine`, `mexico`, `cn`, `qatar`, `uk`. Check with `ioreg -rc RTWUSBController -l -w0 \| grep -E 'RTW88(Region\|TxPower)'` |
 
 ## Troubleshooting
 
@@ -168,6 +183,11 @@ which happens when macOS turns Wi-Fi on and asks for the first scan. Check:
    10-20 seconds: the Mac can take a while to appear there. On one test Mac
    AirDrop stopped working until a macOS update, with the same driver; frames
    arriving (`frames` rising) mean the radio side works.
+
+   AirDrop found but the transfer is slow or fails: during the transfer run
+   `ioreg -l -w0 | grep -oE '"RTLAwdlRxDiag2" = "[^"]*"'`. `drop …` says where
+   received frames were discarded, `old`/`dup` count frames the other device
+   sent again (with `retry`: it did not hear the Mac's acknowledgement).
 6. Wi-Fi keeps disconnecting: after a drop, run
 
    ```

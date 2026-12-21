@@ -468,6 +468,7 @@ private:
 	thread_call_t _rxDrain;
 	bool _rxHooked;
 	bool _rxAllowed;            /* boot-arg rtlawdl_rx, 1 unless set to 0 */
+	bool _awdlWanted;           /* enable() ran with no disable() since: radioBack arms rx and tx */
 	uint64_t _rxAf, _rxData, _rxOther, _rxDropped;
 	uint64_t _rxLagMax;         /* longest arrival-to-drain delay of an AF since the last log */
 	uint64_t _rxDataUp, _rxDataBad, _rxDataNotUs, _rxDataFail, _rxDataWrapped;
@@ -489,6 +490,7 @@ private:
 		uint16_t oldRun;        /* frames in a row behind the window */
 		uint64_t heldUs;        /* when the oldest waiting frame arrived */
 		uint64_t lastUs;        /* last frame or request, 0 = free */
+		uint64_t startUs;       /* when this session was set up */
 		mbuf_t slot[64];        /* by sequence number modulo 64 */
 	};
 	IOLock *_baLock;
@@ -497,6 +499,10 @@ private:
 	enum { kBaSessions = 8 };   /* TIDs 0-7 of one peer, or a few peers */
 	AwdlBaSession _ba[kBaSessions];
 	uint64_t _baReq, _baAccept, _baDecline, _baDelba, _baHeld, _baTimeout, _baOld, _baDup;
+	uint64_t _rxDropAt[8], _baOldRetry, _baDupRetry;
+	uint16_t _oldRing[8][2];
+	uint8_t _oldRingR[8];
+	uint32_t _oldRingN;
 	uint64_t _baDelbaUs;         /* first DELBA of the current run */
 	uint32_t _baDelbaRun;       /* DELBAs from peers since _baDelbaUs */
 	uint64_t _baRefuseUs;       /* when _baRefuse was set; it lapses after AWDL_BA_REFUSE_US */
@@ -513,6 +519,7 @@ private:
 	void flushRadioRx();
 	void injectFrame(mbuf_t m);
 	void deliverData(mbuf_t m);
+	void deliverFrame(const uint8_t *f, size_t len);
 	static void radioRxHook(void *ctx, const uint8_t *frame, uint32_t len,
 	                        int8_t rssi, uint8_t channel);
 	static void rxDrainEntry(thread_call_param_t p0, thread_call_param_t);

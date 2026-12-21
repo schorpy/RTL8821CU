@@ -272,12 +272,18 @@ int RTWUSBController::stateTransition(ieee80211com *ic,ieee80211_state state,int
     }
     if(state!=ic->ic_state||ic->ic_state==IEEE80211_S_RUN)s->resetRateControl();
     const auto previous=ic->ic_state;
-    if(previous!=state){s->recordLink(20,((int)previous<<8)|(int)state,argument);s->publishLinkLog();}
+    if(previous!=state){s->recordLink(20,((int)previous<<8)|(int)state,argument);s->recordIdle(10,((int)previous<<8)|(int)state,argument);s->publishLinkLog();}
     unsigned requestedChannel=0;
     if(ic->ic_bss&&ic->ic_bss->ni_chan&&ic->ic_bss->ni_chan!=IEEE80211_CHAN_ANYC)
         requestedChannel=ieee80211_chan2ieee(ic,ic->ic_bss->ni_chan);
     if(!s->dfsStateAllowed(state,requestedChannel)){if(state==IEEE80211_S_AUTH&&!s->dfsTXBlocked())s->stopDFSStation();return EACCES;}
     if(state==IEEE80211_S_AUTH){const int power=s->prepareDFSPower(requestedChannel);if(power){s->stopDFSStation();return power;}}
+    if(state==IEEE80211_S_SCAN&&s->joinNarrowPending_){
+        s->joinNarrowPending_=false;
+        s->recordIdle(20,s->narrowJoinScan88(),0);
+    }else if(state==IEEE80211_S_AUTH||state==IEEE80211_S_INIT){
+        s->joinScanStage_=0;s->joinNarrowPending_=false;
+    }
     rtw_signal_reset(&s->signal_);
     int result=s->state88(ic,state,argument);
     /* Some legacy register callbacks report a latched I/O error separately
@@ -291,7 +297,7 @@ int RTWUSBController::stateTransition(ieee80211com *ic,ieee80211_state state,int
     return result;
 }
 void RTWUSBController::observeScanTransition(ieee80211_state previous,ieee80211_state requested,unsigned channel,int result) {
-    if(requested==IEEE80211_S_SCAN)browseScanComplete_=false;
+    if(requested==IEEE80211_S_SCAN){if(previous!=IEEE80211_S_SCAN||browseScanComplete_)sweepStartMs_=nowMS();browseScanComplete_=false;}
     const auto transition=requested==IEEE80211_S_SCAN?rtw::ScanDiagnosticTransition::Scan:
         requested==IEEE80211_S_AUTH?rtw::ScanDiagnosticTransition::Auth:
         requested==IEEE80211_S_INIT?rtw::ScanDiagnosticTransition::Init:rtw::ScanDiagnosticTransition::Other;
@@ -302,6 +308,8 @@ int RTWUSBController::scanComplete(ieee80211com*ic) {
     if(!ic||!ic->ic_softc)return 0;
     auto*core=static_cast<rtwn_softc*>(ic->ic_softc);
     auto*s=owner(core->sc_ops.cookie);
+    if(s&&core==&s->core_&&ic==&s->core_.sc_ic&&s->joinRequested_&&s->joinScanStage_)
+        s->joinRoundDone88();
     if(!s||core!=&s->core_||ic!=&s->core_.sc_ic||!s->attached_||!s->running_||
        !s->present_||s->sleeping_||s->stopping_||s->closing_||s->joinRequested_||
        s->usbError_!=kIOReturnSuccess||core->core_error||
@@ -313,6 +321,8 @@ int RTWUSBController::scanComplete(ieee80211com*ic) {
     if(s->scanTimer_)s->scanTimer_->cancelTimeout();
     ic->ic_flags&=~IEEE80211_F_ASCAN;
     s->browseScanComplete_=true;
+    ++s->idScanDone_;s->recordIdle(2,0,0);
+    s->lastSweepStartMs_=s->sweepStartMs_;
     s->scanDiag_.state=rtw::ScanDiagnosticState::Complete;
     s->scanDiag_.lastError=0;
     s->publishScanDiagnostics();
@@ -321,7 +331,7 @@ int RTWUSBController::scanComplete(ieee80211com*ic) {
      * re-parks anyway. */
     if(s->radioIdleChannel_&&ic->ic_state==IEEE80211_S_SCAN&&
        s->permits88Channel((uint8_t)s->radioIdleChannel_)&&!s->radioOffchState_)
-        (void)s->set88Channel((uint8_t)s->radioIdleChannel_,false);
+        if(!s->set88Channel((uint8_t)s->radioIdleChannel_,false))(void)s->holdUnpause88();
     return 1;
 }
 
@@ -1006,7 +1016,8 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
                  * AirDrop never routed to it (efi-awdl 2026-11-25). */
                 const uint8_t rxChannel=radioOffchState_&&radioOffchChannel_?radioOffchChannel_:r88Channel_;
                 radioAwdlHook_(radioAwdlHookCtx_,p.mpdu,p.mpdu_length,rssi,rxChannel);
-                ++awdlRxFrames_;awdlRxRssi_=rssi;awdlRxCh_=rxChannel;
+                ++awdlRxFrames_;lastAwdlRxMs_=nowMS();awdlRxRssi_=rssi;awdlRxCh_=rxChannel;
+                if((p.mpdu[0]&IEEE80211_FC0_TYPE_MASK)==IEEE80211_FC0_TYPE_DATA)noteAwdlData88();
                 continue;
             }
         }
@@ -1079,6 +1090,7 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
          * net80211 opens the controlled port for Ethernet traffic. */
         if(present_&&joinRequested_&&core_.sc_ic.ic_state==IEEE80211_S_RUN&&
            associatedBeacon(p.mpdu,p.mpdu_length))lastBeaconMs_=nowMS();
+        noteHeard(p.mpdu,p.mpdu_length);
         ieee80211_rxinfo info{};
         int measuredRSSI=0;
         unsigned firmwarePercent=0;
@@ -1120,7 +1132,7 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
     rxDiag_.ethernetQueued+=list.ml_len;
     if(if_input(&core_.sc_ic.ic_if,&list)!=kIOReturnSuccess)++rxDiag_.handoffErrors;
 }
-void RTWUSBController::scanAction(OSObject*o,IOTimerEventSource*) {auto*s=static_cast<RTWUSBController*>(o);if(s->running_&&!s->stopping_){if(s->rxRecovery_.pending||s->dfsTXBlocked()){s->scanTimer_->setTimeoutMS(100);return;}rtwn_next_scan(&s->core_);if(rtwn_io_error(&s->core_))s->quiesce(false);}}
+void RTWUSBController::scanAction(OSObject*o,IOTimerEventSource*) {auto*s=static_cast<RTWUSBController*>(o);if(s->running_&&!s->stopping_){if(s->rxRecovery_.pending||s->dfsTXBlocked()){s->scanTimer_->setTimeoutMS(100);return;}if(s->backopStep88())return;rtwn_next_scan(&s->core_);if(rtwn_io_error(&s->core_))s->quiesce(false);}}
 void RTWUSBController::calibAction(OSObject*o,IOTimerEventSource*) {
     auto*s=static_cast<RTWUSBController*>(o);
     if(s->dfsTXBlocked())return;
@@ -1281,6 +1293,9 @@ void RTWUSBController::eraseProfile() {
 }
 void RTWUSBController::quiesce(bool erase) {
     if(stopping_)return;
+    ++idRadioDown_;recordIdle(4,erase?1:0,running_?1:0);
+    holdScanPending_=false;if(holdScanTimer_)holdScanTimer_->cancelTimeout();
+    backop_=backopEnding_=false;backopSavedChan_=nullptr;backopChannels_=0;
     stopping_=true;radioReady_=false;enabled_=false;lastBeaconMs_=0;
     rtw_signal_reset(&signal_);
     cancelWpaRecovery();
@@ -1302,6 +1317,7 @@ IOReturn RTWUSBController::enableStation() {
     if(enabled_&&running_)return kIOReturnSuccess;
     core_.sc_ic.ic_if.if_flags|=IFF_UP;
     int result=start88();
+    ++idRadioUp_;recordIdle(3,result,0);
     if(result){
         quiesce(false);return fromErrno(result);
     }
@@ -1958,6 +1974,11 @@ bool RTWUSBController::start(IOService*provider) {
     if(!gate_||!completionEvent_||!scanTimer_||!calibTimer_||!watchdogTimer_||loop_->addEventSource(gate_)!=kIOReturnSuccess||loop_->addEventSource(completionEvent_)!=kIOReturnSuccess||loop_->addEventSource(scanTimer_)!=kIOReturnSuccess||loop_->addEventSource(calibTimer_)!=kIOReturnSuccess||loop_->addEventSource(watchdogTimer_)!=kIOReturnSuccess){reportStartStage("event-sources",kIOReturnNoResources);releasePlatform();super::stop(provider);markTeardownReady();return false;}
     ledTimer_=IOTimerEventSource::timerEventSource(this,ledAction);
     if(ledTimer_&&loop_->addEventSource(ledTimer_)!=kIOReturnSuccess){ledTimer_->release();ledTimer_=nullptr;}  /* optional: LED stays steady */
+    idleDiagTimer_=IOTimerEventSource::timerEventSource(this,idleDiagAction);
+    if(idleDiagTimer_&&loop_->addEventSource(idleDiagTimer_)!=kIOReturnSuccess){idleDiagTimer_->release();idleDiagTimer_=nullptr;}
+    if(idleDiagTimer_)idleDiagTimer_->setTimeoutMS(1000);  /* optional: diagnostics only */
+    holdScanTimer_=IOTimerEventSource::timerEventSource(this,holdScanAction);
+    if(holdScanTimer_&&loop_->addEventSource(holdScanTimer_)!=kIOReturnSuccess){holdScanTimer_->release();holdScanTimer_=nullptr;}  /* optional: without it, scans start at once */
     completionEvent_->enable();rtw_transfer_reset(&ledger_);
     if(!taskq_is_initialized(systq)){reportStartStage("taskqueue",kIOReturnNoResources);gate_->runAction(gated,(void*)Shutdown);releasePlatform();super::stop(provider);markTeardownReady();return false;}
     if(gate_->runAction(gated,(void*)Initialize)!=kIOReturnSuccess){gate_->runAction(gated,(void*)Shutdown);releasePlatform();super::stop(provider);markTeardownReady();return false;}
@@ -2009,10 +2030,11 @@ void RTWUSBController::releasePlatform() {
     IOCommandGate *oldGate=gate_;
     if(lifecycleLock_){IOLockLock(lifecycleLock_);oldGate=gate_;gate_=nullptr;IOLockUnlock(lifecycleLock_);}
     if(loop_){
-        IOEventSource*events[]={scanTimer_,calibTimer_,watchdogTimer_,ledTimer_,completionEvent_,oldGate};
+        if(idleDiagTimer_)idleDiagTimer_->cancelTimeout();if(holdScanTimer_)holdScanTimer_->cancelTimeout();
+        IOEventSource*events[]={scanTimer_,calibTimer_,watchdogTimer_,ledTimer_,idleDiagTimer_,holdScanTimer_,completionEvent_,oldGate};
         for(auto*event:events)if(event){if(event!=oldGate)event->disable();if(event->getWorkLoop()==loop_)loop_->removeEventSource(event);event->release();}
     }
-    scanTimer_=calibTimer_=watchdogTimer_=ledTimer_=nullptr;completionEvent_=nullptr;gate_=nullptr;
+    scanTimer_=calibTimer_=watchdogTimer_=ledTimer_=idleDiagTimer_=holdScanTimer_=nullptr;completionEvent_=nullptr;gate_=nullptr;
     if(rxPipe_){rxPipe_->release();rxPipe_=nullptr;}for(auto*&p:txPipes_)if(p){p->release();p=nullptr;}
     closeUSBProvider();
     if(lifecycleLock_)IOLockLock(lifecycleLock_);
@@ -2031,6 +2053,31 @@ void RTWUSBController::stop(IOService*provider) {
     releasePlatform();super::stop(provider);markTeardownReady();
 }
 void RTWUSBController::free() {releasePlatform();if(lifecycleLock_){IOLockFree(lifecycleLock_);lifecycleLock_=nullptr;}super::free();}
+/* Regulatory domain for the TX power limits: boot-arg rtwregd=<name>, else
+ * world (the lowest limit of all regions per channel; on 5 GHz 149-165 that
+ * is ETSI's 7 dBm, against 16.5 dBm under FCC). The user picks what is legal
+ * where the Mac is used; the default is unchanged. */
+static const struct { const char *name; uint8_t regd; } kRtwRegdNames[] = {
+    {"fcc", 0}, {"mkk", 1}, {"etsi", 2}, {"ic", 3}, {"kcc", 4}, {"acma", 5},
+    {"chile", 6}, {"ukraine", 7}, {"mexico", 8}, {"cn", 9}, {"qatar", 10},
+    {"uk", 11}, {"world", RTW88_PHY_REGD_WORLD},
+};
+uint8_t RTWUSBController::bootRegd88() {
+    char arg[16] = {};
+    const char *name = "world (default)";
+    uint8_t regd = RTW88_PHY_REGD_WORLD;
+    if (PE_parse_boot_argn("rtwregd", arg, sizeof(arg) - 1)) {
+        bool known = false;
+        for (const auto &r : kRtwRegdNames)
+            if (!strncmp(arg, r.name, sizeof(arg))) { regd = r.regd; name = r.name; known = true; break; }
+        if (!known) name = "world (rtwregd value not recognised)";
+    }
+    char text[64];
+    snprintf(text, sizeof(text), "%s (rtwregd)", name);
+    setProperty("RTW88Region", regd == RTW88_PHY_REGD_WORLD && strncmp(name, "world", 5) == 0 && !arg[0] ? name : text);
+    return regd;
+}
+
 #include "RTW88Backend.inc"
 #include "RTWFamilyRecovery.inc"
 
@@ -2326,14 +2373,22 @@ void RTWUSBController::radioStatus(struct rtl_radio_status *out) {
     auto&ic = core_.sc_ic;
     switch (ic.ic_state) {
     case IEEE80211_S_INIT: out->state = RTL_RADIO_S_IDLE; break;
-    case IEEE80211_S_SCAN: out->state = RTL_RADIO_S_SCAN; break;
+    case IEEE80211_S_SCAN: out->state = holdIdle88() ? RTL_RADIO_S_IDLE : RTL_RADIO_S_SCAN; break;
     case IEEE80211_S_AUTH: case IEEE80211_S_ASSOC:
         out->state = RTL_RADIO_S_JOINING; break;
     case IEEE80211_S_RUN: out->state = RTL_RADIO_S_LINKED; break;
     default: break;
     }
     out->hook_attached = radioDataHook_ != nullptr;
-    out->scanning = ic.ic_state == IEEE80211_S_SCAN ? 1 : 0;
+    const bool inBackop = backop_ && !backopEnding_ && ic.ic_state == IEEE80211_S_SCAN &&
+                          radioIdleChannel_ && r88Channel_ == radioIdleChannel_;
+    out->scanning = (ic.ic_state == IEEE80211_S_SCAN && !holdIdle88()) ? (inBackop ? RTL_RADIO_SCAN_BACKOP : 1) : 0;
+    if ((out->state == RTL_RADIO_S_IDLE && running_ && !stopping_ && radioIdleChannel_ &&
+         r88Channel_ == radioIdleChannel_ && !radioOffchState_) || inBackop)
+        out->idle_channel = (uint8_t)radioIdleChannel_;
+    if (out->state == RTL_RADIO_S_SCAN) ++idStatusScan_;
+    else if (out->state == RTL_RADIO_S_IDLE) ++idStatusIdle_;
+    else ++idStatusOther_;
     if (!ic.ic_bss) return;
     auto *n = ic.ic_bss;
     out->port_valid = n->ni_port_valid;
@@ -2390,6 +2445,7 @@ IOReturn RTWUSBController::radioNotReady(const char *request) {
     if (strncmp(text, radioNotReadyText_, sizeof(radioNotReadyText_))) {
         strlcpy(radioNotReadyText_, text, sizeof(radioNotReadyText_));
         ++radioNotReadyCount_;
+        if ((uint32_t)usbError_ != lastNotReadyUsb_) { lastNotReadyUsb_ = (uint32_t)usbError_; recordIdle(9, running_ ? 1 : 0, (int)usbError_); }
         setProperty("RTWRadioNotReady", text);
         IOLog("TahoeRealtekWiFi: %s\n", text);
         publishDiagnostics();
@@ -2409,6 +2465,162 @@ void RTWUSBController::radioStarted() {
 }
 
 IOReturn RTWUSBController::radioScanStart(const uint32_t *channels, const uint32_t *count) {
+    const int before = ((int)core_.sc_ic.ic_state << 1) | (running_ ? 1 : 0);
+    lastScanPaused_ = false;
+    const IOReturn r = radioScanStartInner(channels, count);
+    ++idScanReq_;
+    if (r != kIOReturnNotReady && !lastScanPaused_) recordIdle(1, before, (int)r);
+    return r;
+}
+/* AWDL data frames (Bonjour, the AirDrop handshake, the file itself), both
+ * directions, in ~1 s buckets. Idle AWDL is action frames plus a data frame
+ * every few seconds; 8 in one bucket means an exchange is running. */
+void RTWUSBController::noteAwdlData88() {
+    const uint64_t now = nowMS();
+    ++idAwdlData_;
+    if (now - awdlDataBucketMs_ >= 1000) { awdlDataBucketMs_ = now; awdlDataBucket_ = 0; }
+    if (++awdlDataBucket_ >= 8) awdlBusyMs_ = now;
+}
+bool RTWUSBController::awdlBusy88() const {
+    return awdlBusyMs_ && nowMS() - awdlBusyMs_ < 2000;
+}
+
+/* End of a scan round while a join waits (scanComplete, before net80211's
+ * selection: a found network is joined and the stage resets at AUTH). */
+void RTWUSBController::joinRoundDone88() {
+    if (joinScanStage_ == 1) {
+        joinScanStage_ = 2;
+        joinNarrowPending_ = true;      /* net80211 refills all channels next */
+        recordIdle(21, 2, 0);
+    } else if (joinScanStage_ == 2) {
+        joinScanStage_ = 0;
+        recordIdle(21, 0, 0);
+    }
+}
+
+/* Keep in this round's remaining set only the channels a phone hotspot or a
+ * home router uses: where this SSID was seen, the non-DFS 5 GHz channels and
+ * 2.4 GHz 1/6/11 (12 channels, ~3 s instead of ~9 s). Returns how many. */
+int RTWUSBController::narrowJoinScan88() {
+    auto &ic = core_.sc_ic;
+    uint8_t keep[howmany(IEEE80211_CHAN_MAX + 1, NBBY)] = {};
+    static const uint8_t common[] = { 149, 153, 157, 161, 165, 36, 40, 44, 48, 1, 6, 11 };
+    for (uint8_t c : common) setbit(keep, c);
+    if (scanCache_) {
+        for (uint32_t k = 0; k < kScanCacheMax; k++) {
+            const auto &b = scanCache_[k];
+            if (!scanCacheMs_[k] || !b.channel || b.channel > IEEE80211_CHAN_MAX) continue;
+            if (b.ssid_len != ic.ic_des_esslen || memcmp(b.ssid, ic.ic_des_essid, b.ssid_len)) continue;
+            setbit(keep, b.channel);
+        }
+    }
+    int left = 0;
+    for (unsigned c = 0; c <= IEEE80211_CHAN_MAX; c++) {
+        if (isclr(keep, c) || isclr(ic.ic_chan_active, c)) clrbit(ic.ic_chan_scan, c);
+        else if (isset(ic.ic_chan_scan, c)) ++left;
+    }
+    return left;
+}
+bool RTWUSBController::holdIdle88() const {
+    return running_ && !stopping_ && core_.sc_ic.ic_state == IEEE80211_S_SCAN && browseScanComplete_ &&
+           !joinRequested_ && !holdScanPending_;
+}
+uint32_t RTWUSBController::txInFlight88() const {
+    return ledger_.pending & ~((1U << RXSlots) - 1U);
+}
+/* The scan state pauses the chip's TX queues (REG_TXPAUSE 0x522: 0x0f data,
+ * 0x3f with management on passive channels); only RUN lifts it. Parked in
+ * hold mode the radio stays in net80211's SCAN state, so AWDL frames piled up
+ * in the paused queues until the bulk-out endpoint timed out (2026-12-21:
+ * dongle dead ~7 s into hold). Lift it once parked; the next sweep's per-
+ * channel station setup pauses again. */
+int RTWUSBController::holdUnpause88() {
+    /* net80211's current channel must follow the park: received frames are
+     * stamped with it (rxi_chan). Left on the sweep's last channel (165), the
+     * hotspot's beacons on 149 were filed under 165 or dropped as off-channel,
+     * and a join then looked on the wrong channel and fell back to a full
+     * ~9 s sweep (2026-12-21: join 10.3 s, airportd gives up at ~10 s). */
+    auto &ic = core_.sc_ic;
+    if (ic.ic_bss && radioIdleChannel_ && radioIdleChannel_ <= IEEE80211_CHAN_MAX &&
+        r88Channel_ == radioIdleChannel_)
+        ic.ic_bss->ni_chan = &ic.ic_channels[radioIdleChannel_];
+    uint32_t pause = 0;
+    int e = r88Read(this, 0x522, 1, &pause);
+    if (!e && pause) { e = r88Write(this, 0x522, 1, 0); ++idHoldUnpause_; recordIdle(14, (int)pause, e); }
+    /* The scan state also clears the RX data filter map (0x6a4 = 0): the chip
+     * dropped every AWDL data frame (2026-12-21 hold v2: af 1136, data 0 while
+     * associated runs show data). RUN accepts all data subtypes (0xffff). */
+    uint32_t data = 0;
+    if (!e) e = r88Read(this, 0x6a4, 2, &data);
+    if (!e && data != 0xffff) { e = r88Write(this, 0x6a4, 2, 0xffff); recordIdle(15, (int)data, e); }
+    return e;
+}
+void RTWUSBController::holdScanAction(OSObject *o, IOTimerEventSource *t) {
+    auto *s = static_cast<RTWUSBController *>(o);
+    if (!s->holdScanPending_) return;
+    if (!s->running_ || s->stopping_ || s->joinRequested_ || s->core_.sc_ic.ic_state != IEEE80211_S_SCAN) {
+        s->holdScanPending_ = false;
+        return;
+    }
+    const uint64_t waited = nowMS() - s->holdScanWaitStartMS_;
+    if (s->txInFlight88() && waited < 200) { t->setTimeoutMS(5); return; }
+    if (s->txInFlight88()) ++s->idHoldDrainTimeouts_;
+    s->holdScanPending_ = false;
+    s->recordIdle(13, (int)waited, (int)s->txInFlight88());
+    ++s->idScanBegun_;
+    ieee80211_begin_scan(&s->core_.sc_ic.ic_if);
+    if (rtwn_io_error(&s->core_)) s->quiesce(false);
+}
+bool RTWUSBController::awdlPeerAround88() const {
+    return lastAwdlRxMs_ && nowMS() - lastAwdlRxMs_ < 8000 && radioIdleChannel_ &&
+           permits88Channel((uint8_t)radioIdleChannel_) && (radioAwdlHook_ || radioAwdlPort_);
+}
+void RTWUSBController::backopAbort88() {
+    if (!backop_) return;
+    auto &ic = core_.sc_ic;
+    if (ic.ic_bss && backopSavedChan_) ic.ic_bss->ni_chan = backopSavedChan_;
+    backop_ = backopEnding_ = false;
+    backopSavedChan_ = nullptr;
+    backopChannels_ = 0;
+}
+/* Called by the scan timer before each hop. true: handled, timer re-armed. */
+bool RTWUSBController::backopStep88() {
+    auto &ic = core_.sc_ic;
+    if (backop_) {
+        if (!backopEnding_) {
+            const uint64_t now = nowMS();
+            if (now < backopEndAtMs_) { scanTimer_->setTimeoutMS((uint32_t)(backopEndAtMs_ - now)); return true; }
+            backopEnding_ = true;                  /* status: scanning; AWDL TX refused */
+            backopWaitStartMs_ = now;
+        }
+        if (txInFlight88() && nowMS() - backopWaitStartMs_ < 50) {
+            ++idBackopDrainWaits_;
+            scanTimer_->setTimeoutMS(5);
+            return true;
+        }
+        backopAbort88();                           /* restores the scan's channel */
+        return false;                              /* hop on to the next scan channel */
+    }
+    if (ic.ic_state != IEEE80211_S_SCAN || joinRequested_ || (ic.ic_flags & IEEE80211_F_BGSCAN) ||
+        !ic.ic_bss || !awdlPeerAround88()) {
+        backopChannels_ = 0;
+        return false;
+    }
+    if (++backopChannels_ < 4) return false;
+    if (txInFlight88()) return false;              /* a probe still on the bus: next time */
+    if (set88Channel((uint8_t)radioIdleChannel_, false)) return false;
+    backopSavedChan_ = ic.ic_bss->ni_chan;
+    ic.ic_bss->ni_chan = &ic.ic_channels[radioIdleChannel_];
+    (void)r88Write(this, 0x522, 1, 0);             /* the scan paused TX ... */
+    (void)r88Write(this, 0x6a4, 2, 0xffff);        /* ... and dropped RX data */
+    backop_ = true;
+    backopEnding_ = false;
+    backopEndAtMs_ = nowMS() + 150;
+    ++idBackops_;
+    scanTimer_->setTimeoutMS(150);
+    return true;
+}
+IOReturn RTWUSBController::radioScanStartInner(const uint32_t *channels, const uint32_t *count) {
     if (!attached_ || !present_ || sleeping_ || usbError_ != kIOReturnSuccess)
         return radioNotReady("scan");
     if (rxRecovery_.pending) return kIOReturnBusy;
@@ -2436,10 +2648,62 @@ IOReturn RTWUSBController::radioScanStart(const uint32_t *channels, const uint32
      * froze the native UI, see above). */
     if (core_.sc_ic.ic_state == IEEE80211_S_RUN)
         return kIOReturnSuccess;
+    if (holdScanPending_) return kIOReturnSuccess;    /* a deferred sweep is on its way */
+    /* AirDrop exchange running while parked: answer from the current list
+     * (status stays idle, the layer copies it) instead of leaving the AWDL
+     * channel. Joins are never held (holdIdle88 is false once one is asked
+     * for), and after 20 s one real sweep runs so the list stays current. */
+    if (holdIdle88() && awdlBusy88()) {
+        const uint64_t now = nowMS();
+        if (!scanPauseStartMs_) { scanPauseStartMs_ = now; scanPauseRun_ = 0; recordIdle(17, 0, 0); }
+        if (now - scanPauseStartMs_ < 20000) {
+            ++idScanPaused_; ++scanPauseRun_;
+            lastScanPaused_ = true;
+            return kIOReturnSuccess;
+        }
+        recordIdle(18, (int)scanPauseRun_, 0);
+        scanPauseStartMs_ = 0;
+    } else if (scanPauseStartMs_) {
+        recordIdle(19, (int)scanPauseRun_, 0);
+        scanPauseStartMs_ = 0;
+    }
+    backopAbort88();
+    if (holdIdle88() && txInFlight88() && holdScanTimer_) {
+        holdScanPending_ = true;                       /* status: scanning; AWDL TX refused */
+        holdScanWaitStartMS_ = nowMS();
+        ++idHoldDeferred_;
+        recordIdle(12, (int)txInFlight88(), 0);
+        holdScanTimer_->setTimeoutMS(5);
+        return kIOReturnSuccess;
+    }
+    ++idScanBegun_;
     ieee80211_begin_scan(&core_.sc_ic.ic_if);
     return rtwn_io_error(&core_) ? kIOReturnIOError : kIOReturnSuccess;
 }
 
+void RTWUSBController::noteHeard(const uint8_t *mpdu, size_t length) {
+    if (!mpdu || length < 24) return;
+    const uint8_t fc0 = mpdu[0];
+    if ((fc0 & IEEE80211_FC0_TYPE_MASK) != IEEE80211_FC0_TYPE_MGT) return;
+    const uint8_t sub = fc0 & IEEE80211_FC0_SUBTYPE_MASK;
+    if (sub != IEEE80211_FC0_SUBTYPE_BEACON && sub != IEEE80211_FC0_SUBTYPE_PROBE_RESP) return;
+    const uint8_t *bssid = mpdu + 16;
+    const uint64_t now = nowMS();
+    unsigned slot = 0;
+    for (unsigned i = 0; i < 128; i++) {
+        if (!memcmp(heard_[i].bssid, bssid, 6)) { slot = i; break; }
+        if (heard_[i].ms < heard_[slot].ms) slot = i;
+    }
+    memcpy(heard_[slot].bssid, bssid, 6);
+    heard_[slot].ms = now;
+}
+bool RTWUSBController::unheardSinceSweep(const uint8_t *bssid) const {
+    /* Only while unassociated and after a completed sweep. */
+    if (core_.sc_ic.ic_state == IEEE80211_S_RUN || !lastSweepStartMs_) return false;
+    for (unsigned i = 0; i < 128; i++)
+        if (!memcmp(heard_[i].bssid, bssid, 6)) return heard_[i].ms < lastSweepStartMs_;
+    return true;
+}
 void RTWUSBController::radioScanCopy(struct rtl_radio_bss *out, uint32_t *count) {
     const uint32_t capacity = count ? *count : 0;
     uint32_t filled = 0;
@@ -2454,6 +2718,11 @@ void RTWUSBController::radioScanCopy(struct rtl_radio_bss *out, uint32_t *count)
         for (unsigned i = 0; i < node->ni_esslen && i < 32 && !named; i++)
             named = node->ni_essid[i] != 0;
         if (!named && node != ic.ic_bss) {
+            node = RB_NEXT(ieee80211_tree, &ic.ic_tree, node);
+            continue;
+        }
+        if (unheardSinceSweep(node->ni_bssid)) {   /* also a stale ic_bss once unassociated */
+            ++idStaleHidden_;
             node = RB_NEXT(ieee80211_tree, &ic.ic_tree, node);
             continue;
         }
@@ -2519,6 +2788,7 @@ void RTWUSBController::radioScanCopy(struct rtl_radio_bss *out, uint32_t *count)
         for (uint32_t k = 0; k < kScanCacheMax && filled < capacity; k++) {
             if (!scanCacheMs_[k]) continue;
             if (now - scanCacheMs_[k] > kScanCacheAgeMs) { scanCacheMs_[k] = 0; continue; }
+            if (unheardSinceSweep(scanCache_[k].bssid)) { scanCacheMs_[k] = 0; ++idStaleHidden_; continue; }
             bool present = false;
             for (uint32_t i = 0; i < live && !present; i++)
                 present = !memcmp(out[i].bssid, scanCache_[k].bssid, 6);
@@ -2593,17 +2863,27 @@ IOReturn RTWUSBController::radioJoin(struct rtl_radio_join *join) {
             best = scanCacheMs_[k]; want = b.channel;
         }
     }
+    recordIdle(16, want, ic.ic_state == IEEE80211_S_SCAN ? 1 : 0);
+    joinNarrowPending_ = false;
+    joinScanStage_ = 0;
     if (want) {
         for (unsigned c = 0; c <= IEEE80211_CHAN_MAX; c++)
             if (c != want) clrbit(ic.ic_chan_scan, c);
         if (isset(ic.ic_chan_active, want)) setbit(ic.ic_chan_scan, want);
+        joinScanStage_ = 1;     /* a miss: the next round on hotspot channels */
+    } else if (ic.ic_state == IEEE80211_S_SCAN) {
+        joinScanStage_ = 2;     /* not cached: the rest of this round on them */
+        recordIdle(20, narrowJoinScan88(), 0);
     }
     return result;
 }
 
 IOReturn RTWUSBController::radioLeave() {
     userRadioDisabled_ = true;
+    joinScanStage_ = 0;
+    joinNarrowPending_ = false;
     recordLink(8, core_.sc_ic.ic_state, 0);
+    recordIdle(6, core_.sc_ic.ic_state, 0);
     if (sleeping_) eraseProfile();
     else {
         sendLeaveDeauth();
@@ -2695,6 +2975,19 @@ void RTWUSBController::radioLinkRefresh() {
  * the last refusal, published as RTWAwdlTxDiag. */
 IOReturn RTWUSBController::radioTx80211(const uint8_t *frame, uint32_t *len) {
     const IOReturn r = radioTx80211Inner(frame, len);
+    if (r == kIOReturnSuccess && frame && len && *len >= 24 &&
+        (frame[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_DATA) {
+        static const uint8_t awdlBSSID[6] = {0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
+        if (!memcmp(frame + 16, awdlBSSID, 6)) noteAwdlData88();
+    }
+    {
+        /* 0 ok, 1 radio off, 2 not ready, 3 busy: unassociated scan, 4 busy: other, 5 other error */
+        uint8_t k = r == kIOReturnSuccess ? 0 : r == kIOReturnNotReady ? (!running_ ? 1 : 2)
+            : r == kIOReturnBusy ? ((core_.sc_ic.ic_state == IEEE80211_S_SCAN && !radioOffchState_) ? 3 : 4) : 5;
+        ++idTx_[k];
+        if (k != idTxClass_) { recordIdle(7, k, (int)idTxRun_); idTxClass_ = k; idTxRun_ = 0; }
+        ++idTxRun_;
+    }
     auto &d = radioTxDiag_;
     ++d.calls;
     if (r == kIOReturnSuccess) {
@@ -2808,15 +3101,103 @@ void RTWUSBController::publishLinkLog() {
     list->release();
 }
 
+void RTWUSBController::recordIdle(uint8_t ev, int a, int b) {
+    IdleEvent &e = idleLog_[idleLogCount_ % 48];
+    e.ms = nowMS(); e.ev = ev; e.a = a; e.b = b;
+    ++idleLogCount_;
+    idleLogDirty_ = true;
+}
+
+void RTWUSBController::idleDiagAction(OSObject *o, IOTimerEventSource *t) {
+    auto *s = static_cast<RTWUSBController *>(o);
+    s->publishIdleDiag();
+    s->publishLinkLog();
+    t->setTimeoutMS(1000);
+}
+
+void RTWUSBController::publishIdleDiag() {
+    static const char *const st[] = {"INIT", "SCAN", "AUTH", "ASSOC", "RUN"};
+    static const char *const tx[] = {"ok", "radio off", "not ready", "busy (scan)", "busy (other)", "error"};
+    auto &ic = core_.sc_ic;
+    char text[600];
+    snprintf(text, sizeof(text),
+             "ic %s run %u ready %u sweepDone %u joinReq %u userOff %u ch %u idleCh %u offch %u/%u | hold %u pend %u deferred %llu drainTO %llu parkBusyTx %llu unpause %llu backops %llu bdrain %llu paused %llu awdl data %llu | "
+             "scan req %llu begun %llu done %llu | radio up %llu down %llu | park %llu ok %llu | "
+             "status scan %llu idle %llu other %llu | awdl tx ok %llu off %llu notready %llu scan %llu busy %llu err %llu | awdl rx %llu | stale hidden %llu",
+             (unsigned)ic.ic_state < 5 ? st[ic.ic_state] : "?", running_ ? 1u : 0u, radioReady_ ? 1u : 0u,
+             browseScanComplete_ ? 1u : 0u, joinRequested_ ? 1u : 0u, userRadioDisabled_ ? 1u : 0u,
+             (unsigned)r88Channel_, (unsigned)radioIdleChannel_, radioOffchState_ ? 1u : 0u, (unsigned)radioOffchChannel_,
+             holdIdle88() ? 1u : 0u, holdScanPending_ ? 1u : 0u, idHoldDeferred_, idHoldDrainTimeouts_, idParkBusyTx_, idHoldUnpause_, idBackops_, idBackopDrainWaits_, idScanPaused_, idAwdlData_,
+             idScanReq_, idScanBegun_, idScanDone_, idRadioUp_, idRadioDown_, idPark_, idParkOk_,
+             idStatusScan_, idStatusIdle_, idStatusOther_,
+             idTx_[0], idTx_[1], idTx_[2], idTx_[3], idTx_[4], idTx_[5], awdlRxFrames_, idStaleHidden_);
+    setProperty("RTWIdleDiag", text);
+    if (!idleLogDirty_) return;
+    idleLogDirty_ = false;
+    OSArray *list = OSArray::withCapacity(48);
+    if (!list) return;
+    const uint32_t n = idleLogCount_ < 48 ? idleLogCount_ : 48;
+    for (uint32_t i = idleLogCount_ - n; i < idleLogCount_; ++i) {
+        const IdleEvent e = idleLog_[i % 48];
+        char line[120];
+        const unsigned long long sec = e.ms / 1000, ms = e.ms % 1000;
+        switch (e.ev) {
+        case 1: snprintf(line, sizeof(line), "%llu.%03llu scan request (state %s, radio %s) -> 0x%x", sec, ms,
+                         (unsigned)(e.a >> 1) < 5 ? st[e.a >> 1] : "?", (e.a & 1) ? "on" : "off", (unsigned)e.b); break;
+        case 2: snprintf(line, sizeof(line), "%llu.%03llu scan sweep complete", sec, ms); break;
+        case 3: snprintf(line, sizeof(line), "%llu.%03llu radio up (result %d)", sec, ms, e.a); break;
+        case 4: snprintf(line, sizeof(line), "%llu.%03llu radio down (erase %d, was running %d)", sec, ms, e.a, e.b); break;
+        case 5: snprintf(line, sizeof(line), "%llu.%03llu park ch %d -> 0x%x", sec, ms, e.a, (unsigned)e.b); break;
+        case 6: snprintf(line, sizeof(line), "%llu.%03llu leave (state %s)", sec, ms, (unsigned)e.a < 5 ? st[e.a] : "?"); break;
+        case 7: snprintf(line, sizeof(line), "%llu.%03llu awdl tx now %s (after %d)", sec, ms,
+                         (unsigned)e.a < 6 ? tx[e.a] : "?", e.b); break;
+        case 9: snprintf(line, sizeof(line), "%llu.%03llu radio not ready (running %d usb 0x%x)", sec, ms, e.a, (unsigned)e.b); break;
+        case 10: {
+            const unsigned from = (unsigned)(e.a >> 8) & 0xff, to = (unsigned)e.a & 0xff;
+            snprintf(line, sizeof(line), "%llu.%03llu state %s -> %s", sec, ms, from < 5 ? st[from] : "?", to < 5 ? st[to] : "?");
+            break;
+        }
+        case 11: snprintf(line, sizeof(line), "%llu.%03llu radio fault (error %d, ch %d)", sec, ms, e.a, e.b); break;
+        case 12: snprintf(line, sizeof(line), "%llu.%03llu hold: scan waits for tx in flight 0x%x", sec, ms, (unsigned)e.a); break;
+        case 13: snprintf(line, sizeof(line), "%llu.%03llu hold: scan starts after %d ms (still in flight 0x%x)", sec, ms, e.a, (unsigned)e.b); break;
+        case 14: snprintf(line, sizeof(line), "%llu.%03llu hold: tx queues unpaused (were 0x%02x, result %d)", sec, ms, e.a, e.b); break;
+        case 15: snprintf(line, sizeof(line), "%llu.%03llu hold: rx data filter opened (was 0x%04x, result %d)", sec, ms, e.a, e.b); break;
+        case 16: snprintf(line, sizeof(line), "%llu.%03llu join: known channel %d (scanning %d)%s", sec, ms, e.a, e.b, e.a ? "" : " - full sweep"); break;
+        case 17: snprintf(line, sizeof(line), "%llu.%03llu scan pause: AirDrop busy, scans answered from the list", sec, ms); break;
+        case 18: snprintf(line, sizeof(line), "%llu.%03llu scan pause: 20 s limit, real sweep (held %d)", sec, ms, e.a); break;
+        case 19: snprintf(line, sizeof(line), "%llu.%03llu scan pause: AirDrop quiet, scans resume (held %d)", sec, ms, e.a); break;
+        case 20: snprintf(line, sizeof(line), "%llu.%03llu join: hotspot channels first (%d left in this round)", sec, ms, e.a); break;
+        case 21: snprintf(line, sizeof(line), "%llu.%03llu join: %s", sec, ms, e.a == 2 ? "known channel missed, next round on hotspot channels" : "hotspot channels missed, full sweeps"); break;
+        default: snprintf(line, sizeof(line), "%llu.%03llu event %u %d %d", sec, ms, e.ev, e.a, e.b); break;
+        }
+        if (OSString *s = OSString::withCString(line)) { list->setObject(s); s->release(); }
+    }
+    setProperty("RTWIdleLog", list);
+    list->release();
+}
+
 void RTWUSBController::publishAwdlTxDiag(bool force) {
     auto &d = radioTxDiag_;
     if (!force && d.calls > 8 && (d.calls & 31) != 0) return;
-    char text[256];
+    char text[360];
+    /* acked/lost: the chip's TX-status reports for unicast AWDL data (the
+     * peer's ACK or the retry limit), counted in handle88C2H while the
+     * layer's rate ladder is on; rate is the descriptor index it asked for. */
+    const auto &st = radioAwdlTxStat_;
     snprintf(text, sizeof(text),
              "calls %llu ok %llu fail %llu | last err 0x%x bits 0x%x slotCh %u phyCh %u phyReady %u "
-             "bssCh %u radioState %u pending 0x%x len %u",
+             "bssCh %u radioState %u pending 0x%x len %u | data acked %u lost %u reports %u rate 0x%x",
              d.calls, d.ok, d.fail, d.lastErr, d.lastFailBits, d.lastSlotCh, d.lastPhyCh,
-             d.lastPhyReady, d.lastBssCh, d.lastRadioState, d.lastPending, d.lastLen);
+             d.lastPhyReady, d.lastBssCh, d.lastRadioState, d.lastPending, d.lastLen,
+             st.clean, st.lost, st.reports, radioAwdlRate_);
+    {
+        uint8_t ch = 0, idx = 0, regd = 0;
+        if (!rtw88_phy_radio_power_info(&r88PHY_, &ch, &idx, &regd)) {
+            char p[64];
+            snprintf(p, sizeof(p), "ch %u ofdm6 index %u regd %u", ch, idx, regd);
+            setProperty("RTW88TxPower", p);
+        }
+    }
     setProperty("RTWAwdlTxDiag", text);
 }
 
@@ -2852,7 +3233,9 @@ IOReturn RTWUSBController::radioTx80211Inner(const uint8_t *frame, uint32_t *len
      * (efi-awdl 2026-11-25: psf 0 mif 0 fail 268, mcc 219 ok). Infra data
      * stays held during a slot by the existing software hold (radioAwdlOffch);
      * these frames use the management queue directly. */
-    if (core_.sc_ic.ic_state == IEEE80211_S_SCAN && !radioOffchState_)
+    if (core_.sc_ic.ic_state == IEEE80211_S_SCAN && !radioOffchState_ &&
+        !(holdIdle88() && radioIdleChannel_ && r88Channel_ == radioIdleChannel_) &&
+        !(backop_ && !backopEnding_ && radioIdleChannel_ && r88Channel_ == radioIdleChannel_))
         return kIOReturnBusy;
     const auto phy = rtw88_phy_radio_get_status(&r88PHY_);
     const uint8_t txChannel = !phy.error && phy.primary_channel ? (uint8_t)phy.primary_channel
@@ -2953,6 +3336,13 @@ IOReturn RTWUSBController::radioTx80211Inner(const uint8_t *frame, uint32_t *len
 /* ---- AWDL milestone 3: parking, off-channel slots, rate, TX stats ---- */
 
 IOReturn RTWUSBController::radioSetChannel(const uint32_t *channel) {
+    const IOReturn r = radioSetChannelInner(channel);
+    ++idPark_;
+    if (r == kIOReturnSuccess) ++idParkOk_;
+    if (r != kIOReturnNotReady) recordIdle(5, channel ? (int)*channel : 0, (int)r);
+    return r;
+}
+IOReturn RTWUSBController::radioSetChannelInner(const uint32_t *channel) {
     /* ABI: parks the radio on one channel at 20 MHz while not associated.
      * Queued behind pending commands by the gate; later scans return to it
      * (see scanComplete). */
@@ -2963,9 +3353,11 @@ IOReturn RTWUSBController::radioSetChannel(const uint32_t *channel) {
         core_.core_error)
         return radioNotReady("set channel");
     auto &ic = core_.sc_ic;
-    if (ic.ic_state == IEEE80211_S_SCAN || ic.ic_state == IEEE80211_S_AUTH ||
+    if ((ic.ic_state == IEEE80211_S_SCAN && !holdIdle88()) || ic.ic_state == IEEE80211_S_AUTH ||
         ic.ic_state == IEEE80211_S_ASSOC || ic.ic_state == IEEE80211_S_RUN)
         return kIOReturnBusy;
+    /* Hold mode: never retune under frames still on the bus. */
+    if (ic.ic_state == IEEE80211_S_SCAN && txInFlight88()) { ++idParkBusyTx_; return kIOReturnBusy; }
     /* While idle the RTW88 backend is torn down (board/PHY state released);
      * bring it back up exactly like the app's scan path does before any
      * register traffic. This also revives a user-disabled radio: an external
@@ -2978,6 +3370,10 @@ IOReturn RTWUSBController::radioSetChannel(const uint32_t *channel) {
     const int error = set88Channel(ch, false);
     if (error) return fromErrno(error);
     radioIdleChannel_ = ch;
+    if (ic.ic_state == IEEE80211_S_SCAN) {
+        const int e = holdUnpause88();
+        if (e) return fromErrno(e);
+    }
     return kIOReturnSuccess;
 }
 

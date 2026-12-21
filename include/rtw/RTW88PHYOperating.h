@@ -27,6 +27,8 @@ int rtw88_phy_radio_initialize(rtw88_phy_context*,void*scratch,size_t,uint8_t re
 /* Absolute SAR-style ceiling in mBm; INT32_MAX disables it. */
 int rtw88_phy_radio_set_power_limit_mbm(rtw88_phy_context*,int32_t mbm);
 int rtw88_phy_radio_set_power_reduction(rtw88_phy_context*,uint8_t db);
+/* Read-only: current channel, path A OFDM 6M TX power index, regulatory domain. */
+int rtw88_phy_radio_power_info(rtw88_phy_context*,uint8_t*channel,uint8_t*ofdm6_index,uint8_t*regd);
 int rtw88_phy_radio_tune(rtw88_phy_context*,uint8_t primary,uint8_t center,uint8_t width_mhz,uint8_t primary_index);
 int rtw88_phy_radio_calibrate(rtw88_phy_context*);
 /* Inform actual MLME association solely for firmware segmented IQK. This does

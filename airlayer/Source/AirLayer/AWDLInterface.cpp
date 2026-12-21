@@ -672,6 +672,7 @@ uintptr_t RTLAwdInterface::enable(unsigned int opts)
 	 * is down" and updateLocalRequests answers 6. Going to 2 also makes the
 	 * family call IO80211PeerManager::enable, which runs configure(). */
 	setLinkState((IO80211LinkState)AWDL_LINK_UP, 1);
+	_awdlWanted = true;
 	setRadioRx(true);
 	setRadioTx(true);
 	return kIOReturnSuccess;
@@ -680,6 +681,7 @@ uintptr_t RTLAwdInterface::enable(unsigned int opts)
 uintptr_t RTLAwdInterface::disable(unsigned int opts)
 {
 	LOG("awdl: disable 0x%x", opts);
+	_awdlWanted = false;
 	setRadioTx(false);
 	setRadioRx(false);
 	setLinkState((IO80211LinkState)AWDL_LINK_DOWN, 1);
@@ -705,6 +707,7 @@ uintptr_t RTLAwdInterface::disable(unsigned int opts)
 static uint64_t awdlNowUs();
 #define AWDL_RX_QUEUE_MAX     64
 #define AWDL_RX_FRAME_MAX     2048    /* management frame pool buffer size */
+#define AWDL_RX_DATA_MAX      11454   /* VHT A-MSDU limit: data frames only */
 #define AWDL_WLAN_HDR         24
 #define AWDL_DLT_IEEE802_11   12
 #define AWDL_AF_HDR_LEN       0x48    /* apple80211_act_frm_hdr; more traps */
@@ -789,6 +792,14 @@ void RTLAwdInterface::radioBack()
 		bzero(_annAskUs, sizeof(_annAskUs));
 		IOLockUnlock(_txLock);
 	}
+	/* A replug disables awdl0 and enables it again while the radio is still
+	 * gone: that enable's hook and tx were refused (no radio), so rx/port1
+	 * read 0 here and AirDrop stayed deaf until a restart (2026-12-21).
+	 * awdl0 still enabled: arm both on the new radio. No-ops when on. */
+	if (_awdlWanted) {
+		setRadioRx(true);
+		setRadioTx(true);
+	}
 	LOG("awdl: radio back, rx %u port1 %u", _rxHooked, _port1On);
 }
 
@@ -809,13 +820,14 @@ void RTLAwdInterface::radioRxHook(void *ctx, const uint8_t *frame, uint32_t len,
                                   int8_t rssi, uint8_t channel)
 {
 	RTLAwdInterface *me = (RTLAwdInterface *)ctx;
-	if (len < AWDL_WLAN_HDR || len > AWDL_RX_FRAME_MAX) {
-		me->_rxDropped++;
+	if (len < AWDL_WLAN_HDR ||
+	    len > ((((frame[0] >> 2) & 3) == 2) ? (uint32_t)AWDL_RX_DATA_MAX : (uint32_t)AWDL_RX_FRAME_MAX)) {
+		me->_rxDropped++; me->_rxDropAt[0]++;
 		return;
 	}
 	mbuf_t m;
 	if (mbuf_allocpacket(MBUF_DONTWAIT, AWDL_RX_META + len, nullptr, &m) != 0) {
-		me->_rxDropped++;
+		me->_rxDropped++; me->_rxDropAt[1]++;
 		return;
 	}
 	/* Arrival time on the radio's RX thread: alignClock works from it, not
@@ -826,7 +838,7 @@ void RTLAwdInterface::radioRxHook(void *ctx, const uint8_t *frame, uint32_t len,
 	if (mbuf_copyback(m, 0, AWDL_RX_META, meta, MBUF_DONTWAIT) != 0 ||
 	    mbuf_copyback(m, AWDL_RX_META, len, frame, MBUF_DONTWAIT) != 0) {
 		mbuf_freem(m);
-		me->_rxDropped++;
+		me->_rxDropped++; me->_rxDropAt[2]++;
 		return;
 	}
 	bool kick = false;
@@ -844,7 +856,7 @@ void RTLAwdInterface::radioRxHook(void *ctx, const uint8_t *frame, uint32_t len,
 	IOLockUnlock(me->_rxLock);
 	if (m) {
 		mbuf_freem(m);
-		me->_rxDropped++;
+		me->_rxDropped++; me->_rxDropAt[3]++;
 	} else if (kick) {
 		/* The pending call owns a reference until rxDrainEntry ends. */
 		me->retain();
@@ -887,7 +899,7 @@ void RTLAwdInterface::injectFrame(mbuf_t m)
 	size_t len = mbuf_pkthdr_len(m);
 	if (len < AWDL_RX_META + AWDL_WLAN_HDR ||
 	    mbuf_copydata(m, 0, len < sizeof(h) ? len : sizeof(h), h) != 0) {
-		_rxDropped++;
+		_rxDropped++; _rxDropAt[4]++;
 		mbuf_freem(m);
 		return;
 	}
@@ -1001,18 +1013,32 @@ void RTLAwdInterface::injectFrame(mbuf_t m)
 
 void RTLAwdInterface::deliverData(mbuf_t m)
 {
-	static const uint8_t kSnap[8] = { 0xAA, 0xAA, 0x03, 0x00, 0x17, 0xF2, 0x08, 0x00 };
-	static const uint8_t kRfc1042[6] = { 0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00 };
-	uint8_t f[AWDL_RX_FRAME_MAX];
+	uint8_t fs[AWDL_RX_FRAME_MAX];
+	uint8_t *fh = nullptr;
 	size_t len = mbuf_pkthdr_len(m);
-	if (len <= AWDL_RX_META || len - AWDL_RX_META > sizeof(f) ||
-	    mbuf_copydata(m, AWDL_RX_META, len - AWDL_RX_META, f) != 0) {
+	size_t fl = len > AWDL_RX_META ? len - AWDL_RX_META : 0;
+	/* A-MSDUs past 2 KB (the iPhone's at 50 cm and more): heap, not stack. */
+	if (fl > sizeof(fs) && fl <= AWDL_RX_DATA_MAX)
+		fh = (uint8_t *)IOMalloc(fl);
+	uint8_t *f = fh ? fh : fs;
+	if (!fl || fl > (fh ? (size_t)AWDL_RX_DATA_MAX : sizeof(fs)) ||
+	    mbuf_copydata(m, AWDL_RX_META, fl, f) != 0) {
+		if (fh)
+			IOFree(fh, fl);
 		mbuf_freem(m);
 		_rxDataBad++;
 		return;
 	}
 	mbuf_freem(m);
-	len -= AWDL_RX_META;
+	deliverFrame(f, fl);
+	if (fh)
+		IOFree(fh, fl);
+}
+
+void RTLAwdInterface::deliverFrame(const uint8_t *f, size_t len)
+{
+	static const uint8_t kSnap[8] = { 0xAA, 0xAA, 0x03, 0x00, 0x17, 0xF2, 0x08, 0x00 };
+	static const uint8_t kRfc1042[6] = { 0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00 };
 
 	/* Frame control: data (0x08) or QoS data (0x88), no To/From DS, not
 	 * protected, no more fragments; fragment number 0. */
@@ -1114,7 +1140,7 @@ void RTLAwdInterface::deliverData(mbuf_t m)
 		size_t elen = 14 + plen;
 		void *pkt = nullptr;
 		if (!_rxPool || rtl_pool_alloc(_rxPool, &pkt, 1) != kIOReturnSuccess || !pkt) {
-			_rxDropped++;
+			_rxDropped++; _rxDropAt[5]++;
 			continue;
 		}
 		/* prepare before touching the buffer, no source queue (the STA
@@ -1122,7 +1148,7 @@ void RTLAwdInterface::deliverData(mbuf_t m)
 		if (rtl_pkt_prepare(pkt, nullptr, 0, 0) != kIOReturnSuccess || !rtl_pkt_bufcount(pkt) ||
 		    elen > rtl_pkt_bufsize(pkt)) {
 			rtl_pool_free(_rxPool, pkt);
-			_rxDropped++;
+			_rxDropped++; _rxDropAt[5]++;
 			continue;
 		}
 		uint8_t *e = (uint8_t *)(uintptr_t)rtl_pkt_base(pkt);
@@ -1133,7 +1159,7 @@ void RTLAwdInterface::deliverData(mbuf_t m)
 		memcpy(e + 14, s + AWDL_DATA_HDR, plen);
 		if (rtl_pkt_setOffLen(pkt, 0, (uint32_t)elen) != kIOReturnSuccess) {
 			rtl_pool_free(_rxPool, pkt);
-			_rxDropped++;
+			_rxDropped++; _rxDropAt[5]++;
 			continue;
 		}
 		rtl_netpkt_setLinkHdrLen(pkt, 14);
@@ -1148,7 +1174,7 @@ void RTLAwdInterface::deliverData(mbuf_t m)
 	if (r != kIOReturnSuccess) {
 		for (uint32_t i = 0; i < n; i++)
 			rtl_pool_free(_rxPool, pkts[i]);
-		_rxDropped += n;
+		_rxDropped += n; _rxDropAt[6] += n;
 		if (_rxDataFail++ < AWDL_RX_LOG_FIRST)
 			LOG("awdl: rx data enqueue -> 0x%x", r);
 		return;
@@ -1243,6 +1269,7 @@ static const uint8_t kAwdlRateMbps[7] = { 6, 12, 24, 36, 48, 54, 65 };
 #define AWDL_BA_DELBA_RUN     4       /* DELBAs in AWDL_BA_DELBA_US turn the answer to 37 */
 #define AWDL_BA_DELBA_US      10000000
 #define AWDL_BA_REFUSE_US     60000000 /* how long a DELBA storm turns the answer to 37 */
+#define AWDL_BA_SHORT_US      2000000 /* a session torn down sooner counts toward a storm */
 
 /* Queues an 802.11 management frame for the destination's next window, ahead
  * of the data already waiting. */
@@ -1441,6 +1468,7 @@ void RTLAwdInterface::handleBlockAck(mbuf_t m)
 				s->win = win;
 				s->oldRun = 0;
 				s->on = true;
+				s->startUs = now;
 			} else {
 				/* The answer must not offer more than this request asks:
 				 * the window follows it. Frames held past a smaller one are
@@ -1497,20 +1525,27 @@ void RTLAwdInterface::handleBlockAck(mbuf_t m)
 		}
 		if (params & 0x0800) {
 			IOLockLock(_baLock);
+			bool shortLived = false;
 			for (uint32_t i = 0; i < kBaSessions; i++) {
 				AwdlBaSession *s = &_ba[i];
 				if (s->on && s->tid == tid && !memcmp(s->peer, f + 10, 6)) {
+					if (now - s->startUs < AWDL_BA_SHORT_US)
+						shortLived = true;
 					baClose(s, out, &n, AWDL_BA_OUT);
 					s->lastUs = 0;
 				}
 			}
-			/* Sessions torn down again and again mean the peer gets no
-			 * BlockAck: back to single MPDUs, as before. */
-			if (!_baDelbaUs || now - _baDelbaUs > AWDL_BA_DELBA_US) {
+			/* Sessions torn down again and again right after they start
+			 * mean the peer gets no BlockAck: back to single MPDUs, as
+			 * before. Only those count: an iPhone ends its sessions each
+			 * time its share sheet closes, and counting those refused the
+			 * next AirDrop for 60 s - found once, then "no people" until
+			 * the refusal lapsed (2026-12-21, 50 cm). */
+			if (shortLived && (!_baDelbaUs || now - _baDelbaUs > AWDL_BA_DELBA_US)) {
 				_baDelbaUs = now;
 				_baDelbaRun = 0;
 			}
-			if (++_baDelbaRun >= AWDL_BA_DELBA_RUN && !_baRefuse) {
+			if (shortLived && ++_baDelbaRun >= AWDL_BA_DELBA_RUN && !_baRefuse) {
 				_baRefuse = true;
 				_baRefuseUs = now;
 				LOG("awdl: %u DELBAs in %u s: declining ADDBA for %u s", _baDelbaRun,
@@ -1560,6 +1595,14 @@ void RTLAwdInterface::rxReorder(mbuf_t m)
 		uint16_t d = (uint16_t)((seq - s->ws) & 0xFFF);
 		if (d >= 2048) {
 			_baOld++;
+			if (f[1] & 0x08)
+				_baOldRetry++;
+			{
+				uint32_t k = _oldRingN++ & 7;
+				_oldRing[k][0] = seq;
+				_oldRing[k][1] = s->ws;
+				_oldRingR[k] = (uint8_t)(((f[1] & 0x08) ? 1 : 0) | (s->oldRun >= 63 ? 2 : 0));
+			}
 			if (++s->oldRun < 64) {
 				drop = true;
 			} else {
@@ -1594,6 +1637,8 @@ void RTLAwdInterface::rxReorder(mbuf_t m)
 				n += baRelease(s, out + n, AWDL_BA_OUT - n, false);
 			} else if (*sl) {
 				_baDup++;
+				if (f[1] & 0x08)
+					_baDupRetry++;
 				drop = true;
 			} else {
 				*sl = m;
@@ -3192,6 +3237,19 @@ void RTLAwdInterface::publishStatus(uint32_t peers, uint8_t ch, bool tick)
 			snprintf(text, sizeof(text), "af %llu data %llu (up %llu bad %llu) other %llu dropped %llu",
 			         _rxAf, _rxData, _rxDataUp, _rxDataBad, _rxOther, _rxDropped);
 			setProperty("RTLAwdlRx", text);
+			char d2[400];
+			int o = snprintf(d2, sizeof(d2),
+			    "drop len %llu alloc %llu copy %llu qfull %llu inject %llu pkt %llu enq %llu | "
+			    "old %llu retry %llu | dup %llu retry %llu | last old seq/ws:",
+			    _rxDropAt[0], _rxDropAt[1], _rxDropAt[2], _rxDropAt[3], _rxDropAt[4], _rxDropAt[5],
+			    _rxDropAt[6], _baOld, _baOldRetry, _baDup, _baDupRetry);
+			uint32_t cnt = _oldRingN < 8 ? _oldRingN : 8;
+			for (uint32_t i = 0; i < cnt && o > 0 && o < (int)sizeof(d2) - 24; i++) {
+				uint32_t k = (_oldRingN - cnt + i) & 7;
+				o += snprintf(d2 + o, sizeof(d2) - o, " %u/%u%s%s", _oldRing[k][0], _oldRing[k][1],
+				              (_oldRingR[k] & 1) ? "r" : "", (_oldRingR[k] & 2) ? "!" : "");
+			}
+			setProperty("RTLAwdlRxDiag2", d2);
 			_statRxUs = now;
 		}
 	}

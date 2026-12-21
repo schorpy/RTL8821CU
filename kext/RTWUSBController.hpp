@@ -292,6 +292,74 @@ private:
     static void linkEvent(ieee80211com *, int, int);
     void recordLink(uint8_t ev, int a, int b);
     void publishLinkLog();
+    /* RTWIdleDiag / RTWIdleLog (measurement build): what the radio does while
+     * no network is joined. Published by its own 1 s timer, which keeps
+     * running while the radio is off; no register reads. */
+    IOTimerEventSource *idleDiagTimer_ = nullptr;
+    static void idleDiagAction(OSObject *, IOTimerEventSource *);
+    struct IdleEvent { uint64_t ms; int32_t a, b; uint8_t ev; };
+    IdleEvent idleLog_[48] {};
+    uint32_t idleLogCount_ = 0;
+    bool idleLogDirty_ = false;
+    void recordIdle(uint8_t ev, int a, int b);
+    void publishIdleDiag();
+    uint64_t idScanReq_ = 0, idScanBegun_ = 0, idScanDone_ = 0, idRadioUp_ = 0, idRadioDown_ = 0;
+    uint64_t idPark_ = 0, idParkOk_ = 0, idStatusScan_ = 0, idStatusIdle_ = 0, idStatusOther_ = 0;
+    uint64_t idTx_[6] {};
+    uint8_t idTxClass_ = 0xff;
+    uint64_t idTxRun_ = 0;
+    IOReturn radioScanStartInner(const uint32_t *, const uint32_t *);
+    /* AirDrop hold mode: while no network is joined and no sweep runs, the
+     * radio is reported idle and parked on AirLayer's AWDL channel. A scan
+     * request first lets AWDL frames already on the bus finish. */
+    bool holdIdle88() const;
+    uint32_t txInFlight88() const;
+    bool holdScanPending_ = false;
+    uint64_t holdScanWaitStartMS_ = 0;
+    IOTimerEventSource *holdScanTimer_ = nullptr;
+    static void holdScanAction(OSObject *, IOTimerEventSource *);
+    uint64_t idHoldDeferred_ = 0, idHoldDrainTimeouts_ = 0, idParkBusyTx_ = 0, idHoldUnpause_ = 0;
+    int holdUnpause88();
+    uint32_t lastNotReadyUsb_ = 0xffffffffU;
+    /* Networks heard (beacon/probe response) and when; while unassociated a
+     * network not heard in the last completed sweep is no longer listed, so
+     * airportd sees it vanish and, when it returns, reappear (auto-join). */
+    struct HeardBss { uint8_t bssid[6]; uint64_t ms; };
+    HeardBss heard_[128] {};
+    uint64_t sweepStartMs_ = 0, lastSweepStartMs_ = 0, idStaleHidden_ = 0;
+    void noteHeard(const uint8_t *mpdu, size_t length);
+    /* Scan back-ops (RTL_RADIO_SCAN_BACKOP) while unassociated and an AWDL
+     * peer is around: every few scan channels the radio returns to the
+     * parked channel for a short window, so AirDrop survives a sweep. */
+    bool backop_ = false, backopEnding_ = false;
+    uint8_t backopChannels_ = 0;
+    uint64_t backopEndAtMs_ = 0, backopWaitStartMs_ = 0, lastAwdlRxMs_ = 0;
+    struct ieee80211_channel *backopSavedChan_ = nullptr;
+    uint64_t idBackops_ = 0, idBackopDrainWaits_ = 0;
+    bool awdlPeerAround88() const;
+    /* Scan pause while an AirDrop exchange is running and the Mac is
+     * unassociated: scan requests are answered from the current list for up
+     * to 20 s, so the radio stays on the AWDL channel (2026-12-21 v6 test:
+     * with back-ops alone AirDrop got ~15 % airtime, a send waited 21 s). */
+    uint64_t awdlDataBucketMs_ = 0, awdlBusyMs_ = 0, scanPauseStartMs_ = 0;
+    uint32_t awdlDataBucket_ = 0, scanPauseRun_ = 0;
+    uint64_t idScanPaused_ = 0, idAwdlData_ = 0;
+    bool lastScanPaused_ = false;
+    void noteAwdlData88();
+    bool awdlBusy88() const;
+    uint8_t bootRegd88();       /* boot-arg rtwregd, else world */
+    /* Join scan order: 1 = this round is the known channel only, 2 = the
+     * next round (or the rest of this one) covers hotspot-type channels only,
+     * 0 = net80211's full sweep. A miss on the known channel cost a full
+     * 9 s sweep and airportd gave up after ~10 s (2026-12-21 replug). */
+    uint8_t joinScanStage_ = 0;
+    bool joinNarrowPending_ = false;
+    void joinRoundDone88();
+    int narrowJoinScan88();
+    bool backopStep88();
+    void backopAbort88();
+    bool unheardSinceSweep(const uint8_t *bssid) const;
+    IOReturn radioSetChannelInner(const uint32_t *);
     void sendLeaveDeauth();
     static int scanComplete(ieee80211com *);
     void observeScanTransition(ieee80211_state,ieee80211_state,unsigned,int);

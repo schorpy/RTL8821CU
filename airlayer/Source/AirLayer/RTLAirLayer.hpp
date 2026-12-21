@@ -321,6 +321,13 @@ private:
 	bool _pmAnchored;
 	static void anchorEntry(thread_call_param_t p0, thread_call_param_t p1);
 	void anchorPower();
+	/* radioGone's link-down and scan-done posts, sent from a thread call:
+	 * posting waits for the IO80211 work queue gate, and radioGone runs on
+	 * the terminate thread (willTerminate), which must never wait for it. */
+	thread_call_t _goneCall;
+	uint32_t _gonePosts;        /* kGonePost* bits, under _lock */
+	static void goneEntry(thread_call_param_t p0, thread_call_param_t p1);
+	void gonePost();
 };
 
 #endif /* _RTL_AIR_LAYER_HPP */

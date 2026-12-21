@@ -141,7 +141,7 @@ int RTWUSBController::start88(){
  {rtw88_usb_speed speed=rxPipe_->getSpeed()>=kUSBHostConnectionSpeedSuper?RTW88_USB_SUPER_SPEED:rxPipe_->getSpeed()==kUSBHostConnectionSpeedHigh?RTW88_USB_HIGH_SPEED:RTW88_USB_FULL_SPEED;
   step="mac init";e=rtw88_mac_initialize(&r88MAC_,&r88Core_.firmware,endpoints_.num_bulk_out,speed);if(e)goto fail;}
  step="phy tables";e=rtw88_phy_load_boot_tables(&r88PHY_,&r88Core_,&r88MAC_);if(e)goto fail;
- step="radio init";e=rtw88_phy_radio_initialize(&r88PHY_,r88Storage_,RTW88_PHY_RADIO_SCRATCH_BYTES,RTW88_PHY_REGD_WORLD);if(e)goto fail;
+ step="radio init";e=rtw88_phy_radio_initialize(&r88PHY_,r88Storage_,RTW88_PHY_RADIO_SCRATCH_BYTES,bootRegd88());if(e)goto fail;
  step="h2c sequence";e=rtw88_phy_radio_set_h2c_sequence(&r88PHY_,&r88PacketSequence_);if(e)goto fail;
  r88RX_={family_,r88Core_.board.active_rf_paths,r88Core_.board.rfe_option,0,0,0};
  
@@ -284,7 +284,7 @@ void RTWUSBController::report88RadioFault(const char*what,int error,uint8_t ch){
  snprintf(text,sizeof(text),"%s failed on ch %u: error %d | permitted %d radio ch %u | phy params %u chan %u(%u/%u/%u) cal %u iqk %u err %d | thermal 0x%02x/0x%02x xtal 0x%02x ptt %u plan 0x%02x power defaults %u",
   what,(unsigned)ch,error,permits88Channel(ch)?1:0,(unsigned)r88Channel_,st.parameters_ready,st.channel_ready,st.primary_channel,st.center_channel,st.width_mhz,
   st.calibrated_ready,st.iqk_complete,st.error,b.thermal_meter[0],b.thermal_meter_k,b.crystal_cap,b.power_track_type,b.channel_plan,b.power_defaults);
- setProperty("RTWRadioFault",text);r88FaultReported_=true;
+ setProperty("RTWRadioFault",text);r88FaultReported_=true;recordIdle(11,error,ch);
  IOLog("TahoeRealtekWiFi: radio %s\n",text);
 }
 int RTWUSBController::set88Operating(const rtw88_station_operating&op,bool calibrate){

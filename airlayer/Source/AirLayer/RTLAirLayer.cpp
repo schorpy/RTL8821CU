@@ -1596,6 +1596,8 @@ void RTLAirController::setRadio(IOService *rad)
  */
 static void linkDownEvent(uint8_t ev[16]);
 
+enum : uint32_t { kGonePostLink = 1, kGonePostScan = 2 };
+
 void RTLAirController::radioGone(IOService *rad)
 {
 	if (!rad || rad != _radio)
@@ -1613,16 +1615,21 @@ void RTLAirController::radioGone(IOService *rad)
 		_awdl->radioGone();
 	setDataPath(false);             /* in memory on the old radio, no USB I/O */
 	setRadio(nullptr);
-	/* No leave on hardware that is gone; WCL hears what a deauth would say. */
-	if (phase == kLinked || phase == kRoaming) {
-		uint8_t ev[16];
-		linkDownEvent(ev);
-		post(kMsgLink, ev, sizeof(ev));
-	}
-	if (scan) {
-		uint32_t status = 0;
-		post(kMsgWclScanDone, &status, sizeof(status));
-		post(kMsgScanDone, &status, sizeof(status));
+	/* No leave on hardware that is gone; WCL hears what a deauth would say.
+	 * Not posted here: this runs on the terminate thread (willTerminate), and
+	 * post() waits for the IO80211 work queue gate. An unplug deadlocked
+	 * (2026-12-21): IO80211SkywalkInterface::setPowerState held that gate and
+	 * waited for one the terminate thread held, while this post waited for
+	 * it. The thread call holds a reference, so stop() never waits for it. */
+	uint32_t posts = ((phase == kLinked || phase == kRoaming) ? kGonePostLink : 0) |
+	                 (scan ? kGonePostScan : 0);
+	if (posts && _goneCall && !_stopping) {
+		IOLockLock(_lock);
+		_gonePosts |= posts;
+		IOLockUnlock(_lock);
+		retain();
+		if (thread_call_enter(_goneCall))
+			release();          /* already pending: that one holds a reference */
 	}
 	/* On a wake the dongle is back within about a second (radioBack);
 	 * unplugged it never is. See anchorPower. */
@@ -1644,6 +1651,34 @@ void RTLAirController::radioGone(IOService *rad)
  * is awake; the controller then answers without a radio (not ready). Once
  * done it stays: the radio, when it returns, is added as another parent.
  */
+void RTLAirController::goneEntry(thread_call_param_t p0, thread_call_param_t)
+{
+	RTLAirController *me = (RTLAirController *)p0;
+	me->gonePost();
+	me->release();              /* the reference radioGone took */
+}
+
+void RTLAirController::gonePost()
+{
+	IOLockLock(_lock);
+	uint32_t posts = _gonePosts;
+	_gonePosts = 0;
+	/* linked again already (radio back and joined): the down is stale */
+	if (_phase == kLinked || _phase == kRoaming)
+		posts &= ~kGonePostLink;
+	IOLockUnlock(_lock);
+	if (posts & kGonePostLink) {
+		uint8_t ev[16];
+		linkDownEvent(ev);
+		post(kMsgLink, ev, sizeof(ev));
+	}
+	if (posts & kGonePostScan) {
+		uint32_t status = 0;
+		post(kMsgWclScanDone, &status, sizeof(status));
+		post(kMsgScanDone, &status, sizeof(status));
+	}
+}
+
 void RTLAirController::anchorEntry(thread_call_param_t p0, thread_call_param_t)
 {
 	((RTLAirController *)p0)->anchorPower();
@@ -2293,10 +2328,11 @@ bool RTLAirController::start(IOService *provider)
 	_rxDrain = thread_call_allocate(&RTLAirController::rxDrainEntry, this);
 	_txDrain = thread_call_allocate(&RTLAirController::txDrainEntry, this);
 	_anchorCall = thread_call_allocate(&RTLAirController::anchorEntry, this);
+	_goneCall = thread_call_allocate(&RTLAirController::goneEntry, this);
 	_scan = (struct rtl_radio_bss *)IOMalloc(sizeof(*_scan) * kScanMax);
 	_regInfo = (uint8_t *)IOMalloc(REGINFO_SIZE);
 	if (!_symTx || !_lock || !_rxLock || !_txLock || !_awdlLock || !_poll || !_rxDrain || !_txDrain ||
-	    !_anchorCall || !_scan || !_regInfo) {
+	    !_anchorCall || !_goneCall || !_scan || !_regInfo) {
 		LOG("allocation failed");
 		setRadio(nullptr);
 		return false;
@@ -2401,6 +2437,11 @@ void RTLAirController::stop(IOService *provider)
 	_stopping = true;
 	if (_anchorCall)
 		thread_call_cancel_wait(_anchorCall);
+	/* Not cancel_wait: a running gonePost may wait for the IO80211 gate.
+	 * post() returns at once from here on; a pending call that is cancelled
+	 * gives back its reference here, a running one in goneEntry. */
+	if (_goneCall && thread_call_cancel(_goneCall))
+		release();
 	RTLAirNub *nub = OSDynamicCast(RTLAirNub, provider);
 	if (nub)
 		nub->setController(nullptr);
@@ -2431,6 +2472,10 @@ void RTLAirController::free()
 	if (_anchorCall) {
 		thread_call_free(_anchorCall);
 		_anchorCall = nullptr;
+	}
+	if (_goneCall) {
+		thread_call_free(_goneCall);
+		_goneCall = nullptr;
 	}
 	if (_scan) {
 		IOFree(_scan, sizeof(*_scan) * kScanMax);

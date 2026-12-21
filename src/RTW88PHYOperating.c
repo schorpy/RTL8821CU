@@ -266,6 +266,10 @@ int rtw88_phy_radio_set_power_limit_mbm(rtw88_phy_context*c,int32_t mbm){
  if(native_live_health(d))return native_error(d);rtw_write8(d,0x522,255);
  d->status.calibrated_ready=0;d->power_needs_tune=1;if(!native_error(d))d->power_limit_mbm=mbm;return native_complete(d);
 }
+int rtw88_phy_radio_power_info(rtw88_phy_context*c,uint8_t*channel,uint8_t*ofdm6_index,uint8_t*regd){
+ struct rtw_dev*d=native_state(c);if(!d||!channel||!ofdm6_index||!regd)return ENXIO;
+ *channel=d->hal.current_channel;*ofdm6_index=(uint8_t)d->hal.tx_pwr_tbl[0][DESC_RATE6M];*regd=d->regd;return 0;
+}
 int rtw88_phy_radio_set_power_reduction(rtw88_phy_context*c,uint8_t db){
  struct rtw_dev*d=native_state(c);if(!d||!native_prerequisites(c)||!d->status.parameters_ready)return ENXIO;
  if(native_live_health(d))return native_error(d);rtw_write8(d,0x522,255);
