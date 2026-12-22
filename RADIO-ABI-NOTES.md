@@ -1,58 +1,90 @@
-# Radio-ABI fork notes (TahoeRealtekWiFi + RTL radio ABI)
+# Radio ABI notes (TahoeRealtekWiFi + RTL radio ABI)
 
-This is a fork of danielnmaldonado/TahoeRealtekWiFi (v0.14.20 line) with a
-port of DrogaBox's RTLRadioABI surface so an IO80211 layer kext can drive the
-radio (the path toward AirDrop/AWDL). Upstream had zero AWDL support.
+State of the code at v1.0.15. The radio ABI is the set of `rtlRadio*` calls
+that `RTL88AirLayer.kext` (the IO80211 and AWDL layer) uses to drive the radio
+in `TahoeRealtekWiFi.kext`. The driver began as a fork of
+danielnmaldonado/TahoeRealtekWiFi (v0.14.20 line), which had no AWDL support.
+The ABI design and AirLayer are DrogaBox's work
+([RTL8814Native](https://github.com/DrogaBox/RTL8814Native)).
 
-## What was added
+## Where it lives
 
-- `include/rtw/RTLRadioABI.h` — ABI-2 port of DrogaBox's radio ABI (same
-  symbol names and layouts, so the same layer kext can adopt either driver).
-- `include/rtw/RTLRadioABIGlue.h` + tap in
+- `include/rtw/RTLRadioABI.h`: ABI-2 port of DrogaBox's header, with the same
+  symbol names and layouts. It documents every call.
+- `include/rtw/RTLRadioABIGlue.h` and a tap in
   `vendor/itl80211/openbsd/net80211/ieee80211_input.c`
-  (`ieee80211_enqueue_data`) — data hook diverts delivered Ethernet frames.
-- `kext/RTWUSBController.{hpp,cpp}` — `callPlatformFunction` overrides and a
-  gate-serialized dispatcher. Implemented ops: Abi, Mac, Status, Channels,
-  ScanStart, ScanCopy, Join (WPA2-PSK/open), Leave, DataHook, Tx, Tx80211,
-  AwdlHook, SetChannel, AwdlOffch (PM null frames + queue hold), AwdlRate,
-  AwdlTxStat. Still Unsupported: AwdlPort (needs a second MACID/ad-hoc port
-  in the rtw88 station firmware API), AwdlAgg (host-driven BA agreements).
-  Only dual-band backends answer (RTW88 family, 8812AU, 8814AU); the
-  adoption check mirrors DrogaBox's `radioBack()`.
-- `kext/RTWControl.h` — experimental user-client selectors 6..8:
-  `RADIO_STATUS`, `RADIO_TX_80211`, `RADIO_CHANNELS` (additive; old drivers
-  reject them, old app versions keep working).
-- `Tools/rtwradio.c` — CLI harness: `status | channels | scan | results | tx <hex>`.
+  (`ieee80211_enqueue_data`): the data hook takes delivered Ethernet frames.
+- `kext/RTWUSBController.{hpp,cpp}`: `callPlatformFunction` overrides and a
+  dispatcher that runs every call on the driver's command gate.
+- `kext/RTWControl.h` and `tools/rtwradio.c`: test access from user space.
 
-Milestone-3 caveats (all documented in code comments):
+## Calls
 
-- `AwdlOffch` always uses 20 MHz for the AWDL slot; the 8814 driver's
-  same-block width refinement is not ported. No MACID sleep exists in this
-  rtw88 port, so downlink frames keep arriving during slots and are
-  discarded (DrogaBox measured this as the ~1.5 MB/s cap before fixing it
-  on the 8814).
-- `AwdlTxStat`: the 8821C TX-status C2H carries only tag + acked bit, so
-  the retry breakdown (retried/retried2) stays 0; `clean`/`lost`/`reports`
-  are real.
-- `AwdlPort` unsupported: without it, unicast AWDL TX has no hardware ACK
-  or retries. The virtual-peer test path does not need it.
+| Call | State |
+|---|---|
+| Abi, Mac, SetMac, Status, Channels | implemented |
+| ScanStart, ScanCopy, Join, Leave | implemented; Join takes open and WPA2-PSK (CCMP) networks, WPA3-SAE is refused |
+| DataHook, Tx | implemented (Ethernet frames) |
+| AwdlHook, Tx80211 | implemented (raw AWDL frames) |
+| SetChannel | implemented; parks the radio at 20 MHz while not associated |
+| AwdlOffch | implemented; see "Time sharing" |
+| AwdlPort | implemented; see "Port 1" |
+| AwdlRate, AwdlTxStat | implemented; see "Limits" |
+| AwdlAgg | `kIOReturnUnsupported`: AirLayer sends single frames |
+| AwdlAfStat, AwdlWidth, AwdlPeers | not implemented, answer `kIOReturnUnsupported` |
 
-All hooks are dormant until a kernel client attaches; without one the driver
-behaves exactly like upstream 0.14.20.
+## Port 1 (AwdlPort)
+
+`awdl0` has its own MAC address, so the chip must acknowledge unicast frames
+for a second address. `apply88AwdlPort` sets up port 1:
+
+- `0x700`: the MAC address of `awdl0`; `0x708`: the AWDL BSSID.
+- `0x102` bits 3:2: port 1 in ad-hoc mode.
+- `0x551` bit 3: the port 1 function bit. Without it the chip does not
+  acknowledge these frames. On the test Mac an iPhone then sent about 85% of
+  its unicast frames again; with it (since v1.0.15), less than 1%.
+
+The registers are lost when the radio stops, so they are written again at each
+start. `RTWAwdlPortDiag` in ioreg shows them.
+
+## Time sharing (AwdlOffch)
+
+- macOS gives AirLayer a 16-slot channel sequence. AirLayer decides which
+  slots to serve and when to move (`txTick`, `mccChannel` in
+  `airlayer/Source/AirLayer/AWDLInterface.cpp`). The driver only carries out
+  "go to this channel" and "back to the network" (channel 0).
+- Leaving sends a null frame with PM set, holds the data queues and retunes.
+  Returning retunes, sends PM clear and releases the queues.
+- The call is synchronous (USB register writes). In one logged RTL8821CU run
+  it took 17.5 ms on average and 30 ms at most, so AirLayer starts it early.
+- If the switch fails, the driver goes back to the network's channel. It stops
+  the radio only if that fails too. `RTWAwdlOffchDiag` counts both cases.
+
+## Limits
+
+- `AwdlOffch` always uses 20 MHz in the AWDL slot.
+- The driver does not use MACID sleep, so frames can still arrive from the
+  access point during a slot and are lost there.
+- `AwdlTxStat`: the 8821C's TX report has only a tag and an acknowledged bit.
+  `clean`, `lost` and `reports` are real; `retried` and `retried2` stay 0.
+- When the network is on 6, 44 or 149, AirLayer stays on that channel and does
+  not serve AWDL slots on the others.
 
 ## Build
 
     ./build.command --kext          # -> Release/TahoeRealtekWiFi.kext
-    clang -O2 -Wall Tools/rtwradio.c -framework IOKit -framework CoreFoundation \
-        -o Tools/rtwradio
+    clang -O2 -Wall tools/rtwradio.c -framework IOKit -framework CoreFoundation \
+        -o tools/rtwradio
 
-## Status / warnings
+`rtwradio` commands: `status | channels | scan | results | tx <hex> |
+setchannel <ch> | offch <ch|0> | rate <idx|0> | txstat`.
 
-- Builds clean on Xcode 26.5 SDK, x86_64; no unresolved symbols.
-- NOTHING has run against real hardware. First load is bring-up; expect
-  panic risk. Back up the EFI before installing.
-- The host test suite needs cmake (not installed here) and does not cover
-  the new code.
-- Remaining for AirDrop: the five Unsupported AWDL ops, an AirLayer build
-  for the running macOS (26.5/25F71), Info.plist matching
-  `IOProviderClass: RTWUSBController`, and real-device testing.
+## Status
+
+- Runs on real hardware: TP-Link Archer T2UB Nano (RTL8821CU, `0bda:c820`),
+  Intel, macOS 26.7.4 (25G429). Wi-Fi and AirDrop in both directions work.
+- Still experimental: AirDrop discovery is not reliable every time, above all
+  at a distance. Keep a known-good EFI to fall back to.
+- There is no automated test for the radio ABI.
+
+See [README.md](README.md) for installation, boot-args and troubleshooting.
