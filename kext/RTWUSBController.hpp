@@ -346,6 +346,8 @@ private:
     uint64_t idScanPaused_ = 0, idAwdlData_ = 0;
     bool lastScanPaused_ = false;
     void noteAwdlData88();
+    void noteAwdlResend88(const rtw_rx_packet&p);
+    static uint64_t nowUS88();
     bool awdlBusy88() const;
     uint8_t bootRegd88();       /* boot-arg rtwregd, else world */
     /* Join scan order: 1 = this round is the known channel only, 2 = the
@@ -469,6 +471,7 @@ private:
     int awdl88Rcr();
     bool radioAwdlPort_ = false;                /* port 1 ad-hoc on the AWDL BSSID */
     bool testNoAap_ = false;                    /* boot-arg rtwaap=0: never set RCR_AAP */
+    bool testNoP1Bcn_ = false;                  /* boot-arg rtwp1bcn=0: leave port 1 function off */
     bool testNoRxFilter_ = false;               /* boot-arg rtwrxfilter=0: v1.0.10 RX admission */
     uint8_t radioAwdlPortMac_[6]{};             /* awdl0's MAC for REG_MACID1 */
     void radioAwdlNullFrame(uint8_t);
@@ -477,6 +480,16 @@ private:
     uint32_t radioIdleChannel_ = 0;             /* parked channel while IDLE */
     rtw88_station_operating radioOffchSaved_{}; /* BSS operating state during a slot */
     uint64_t awdlRxFrames_ = 0;                  /* AWDL-BSSID frames handed to the AirLayer hook */
+    /* Diagnostic: unicast QoS data from an AWDL peer that it sent again
+     * after we received it (it missed the hardware ACK/BlockAck). */
+    struct AwdlResendDiag {
+        uint64_t uni, uniAgg, retry, resend, resendAgg, pol[4], chanLt5, chanLt20, txLt1, txLt5, offch;
+        uint64_t allChanLt5, allTxLt1;
+        uint64_t rsRate[6], allRate[6], rsBw[4], allBw[4];  /* cck ofdm6-9 ofdm12-24 ofdm36+ ht vht; 20/40/80/other */
+        uint16_t ring[64]; uint32_t ringN; uint8_t ta[6];
+        uint32_t lastTs; uint8_t lastTa[6]; bool lastValid;
+    } awdlRs_{};
+    uint64_t lastChanUs_ = 0, lastTxSubmitUs_ = 0;
     int8_t awdlRxRssi_ = 0;
     uint8_t awdlRxCh_ = 0;
     void publishAwdlRxDiag();

@@ -180,14 +180,22 @@ which happens when macOS turns Wi-Fi on and asks for the first scan. Check:
    Bluetooth. `frames 0` while the other device is in AirDrop means it never
    started AirDrop towards this Mac: AirDrop first finds devices over
    Bluetooth LE. From an iPhone, keep its share sheet open next to the Mac for
-   10-20 seconds: the Mac can take a while to appear there. On one test Mac
+   10-20 seconds: the Mac can take a while to appear there. If the Mac is
+   joined to that iPhone's Personal Hotspot and `frames` stays at 0, turn the
+   hotspot off and on again on the iPhone and rejoin: on the test Mac this
+   brought the frames back once, when restarting the Mac's Wi-Fi did not. On one test Mac
    AirDrop stopped working until a macOS update, with the same driver; frames
    arriving (`frames` rising) mean the radio side works.
 
    AirDrop found but the transfer is slow or fails: during the transfer run
    `ioreg -l -w0 | grep -oE '"RTLAwdlRxDiag2" = "[^"]*"'`. `drop …` says where
    received frames were discarded, `old`/`dup` count frames the other device
-   sent again (with `retry`: it did not hear the Mac's acknowledgement).
+   sent again (with `retry`: it did not hear the Mac's acknowledgement), and
+   `restart`/`resync` how often it started its numbering over. Also include
+   `ioreg -rc RTWUSBController -l -w0 | grep -E 'RTWAwdl(ResendDiag|PortDiag)'`:
+   `resent after received` should stay a small part of `unicast`. Before
+   v1.0.15 it was about 85% on the test Mac, because the adapter did not
+   acknowledge AirDrop frames.
 6. Wi-Fi keeps disconnecting: after a drop, run
 
    ```

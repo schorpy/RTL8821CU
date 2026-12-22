@@ -491,6 +491,8 @@ private:
 		uint64_t heldUs;        /* when the oldest waiting frame arrived */
 		uint64_t lastUs;        /* last frame or request, 0 = free */
 		uint64_t startUs;       /* when this session was set up */
+		uint16_t ssn;           /* starting sequence of the request that set it up */
+		uint8_t token;          /* dialog token of that request */
 		mbuf_t slot[64];        /* by sequence number modulo 64 */
 	};
 	IOLock *_baLock;
@@ -499,7 +501,7 @@ private:
 	enum { kBaSessions = 8 };   /* TIDs 0-7 of one peer, or a few peers */
 	AwdlBaSession _ba[kBaSessions];
 	uint64_t _baReq, _baAccept, _baDecline, _baDelba, _baHeld, _baTimeout, _baOld, _baDup;
-	uint64_t _rxDropAt[8], _baOldRetry, _baDupRetry;
+	uint64_t _rxDropAt[8], _baOldRetry, _baDupRetry, _baResync, _baRestart;
 	uint16_t _oldRing[8][2];
 	uint8_t _oldRingR[8];
 	uint32_t _oldRingN;

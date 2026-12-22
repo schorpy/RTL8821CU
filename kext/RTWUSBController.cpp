@@ -537,6 +537,7 @@ int RTWUSBController::submit(unsigned index,IOUSBHostPipe*pipe,uint32_t length) 
     IOSimpleLockUnlockEnableInterrupt(completionLock_,lock);
     if(!accepted)return EBUSY;
     t.pipe=pipe;t.submitted=length;t.actual=0;t.result=kIOReturnNotReady;
+    if(index>=RXSlots)lastTxSubmitUs_=nowUS88();
     retain(); /* released only after completion is recorded and reclaimed */
     IOReturn result=t.memory->prepare();
     bool transientRXRejection=false;
@@ -1015,6 +1016,7 @@ void RTWUSBController::receive(const uint8_t*bytes,size_t length) {
                  * only ... outside bubble" (isPeerRoutable: Not Routable), so
                  * AirDrop never routed to it (efi-awdl 2026-11-25). */
                 const uint8_t rxChannel=radioOffchState_&&radioOffchChannel_?radioOffchChannel_:r88Channel_;
+                noteAwdlResend88(p);
                 radioAwdlHook_(radioAwdlHookCtx_,p.mpdu,p.mpdu_length,rssi,rxChannel);
                 ++awdlRxFrames_;lastAwdlRxMs_=nowMS();awdlRxRssi_=rssi;awdlRxCh_=rxChannel;
                 if((p.mpdu[0]&IEEE80211_FC0_TYPE_MASK)==IEEE80211_FC0_TYPE_DATA)noteAwdlData88();
@@ -1148,6 +1150,44 @@ void RTWUSBController::calibAction(OSObject*o,IOTimerEventSource*) {
             s->calibTimer_->setTimeoutMS(2000);}
         return;
     }
+}
+uint64_t RTWUSBController::nowUS88() {
+    uint64_t absolute=0,nanoseconds=0;clock_get_uptime(&absolute);
+    absolutetime_to_nanoseconds(absolute,&nanoseconds);return nanoseconds/1000;
+}
+/* Diagnostic only. An MPDU is "aggregated" when it shares the PPDU timestamp
+ * of the previous MPDU from the same transmitter (the first MPDU of an A-MPDU
+ * counts as single). A resend is a retry-flagged frame whose (TID, sequence)
+ * was among the last 64 received from that transmitter. */
+void RTWUSBController::noteAwdlResend88(const rtw_rx_packet&p){
+    const uint8_t*f=p.mpdu;
+    if(!f||p.mpdu_length<26||f[0]!=0x88||(f[4]&1))return;
+    auto&d=awdlRs_;const uint64_t now=nowUS88();
+    const bool agg=d.lastValid&&p.timestamp==d.lastTs&&!memcmp(d.lastTa,f+10,6);
+    d.lastValid=true;d.lastTs=p.timestamp;memcpy(d.lastTa,f+10,6);
+    const uint8_t tid=f[24]&15,pol=(f[24]>>5)&3;
+    const uint16_t seq=(uint16_t)((f[22]|(f[23]<<8))>>4),key=(uint16_t)(seq|(tid<<12));
+    const uint64_t dc=now-lastChanUs_,dt=now-lastTxSubmitUs_;
+    const uint8_t r=p.rate_index;
+    const unsigned rb=r<4?0:r<6?1:r<9?2:r<12?3:r<44?4:5,bw=p.bandwidth_code<3?p.bandwidth_code:3;
+    ++d.allRate[rb];++d.allBw[bw];
+    ++d.uni;if(agg)++d.uniAgg;
+    if(dc<5000)++d.allChanLt5;
+    if(dt<1000)++d.allTxLt1;
+    if(memcmp(d.ta,f+10,6)){memcpy(d.ta,f+10,6);d.ringN=0;}
+    if(f[1]&0x08){
+        ++d.retry;bool seen=false;const uint32_t cnt=d.ringN<64?d.ringN:64;
+        for(uint32_t i=0;i<cnt&&!seen;i++)seen=d.ring[i]==key;
+        if(seen){
+            ++d.resend;if(agg)++d.resendAgg;++d.pol[pol];
+            if(dc<5000)++d.chanLt5;else if(dc<20000)++d.chanLt20;
+            if(dt<1000)++d.txLt1;else if(dt<5000)++d.txLt5;
+            if(radioOffchState_)++d.offch;
+            ++d.rsRate[rb];++d.rsBw[bw];
+            return;
+        }
+    }
+    d.ring[d.ringN++&63]=key;
 }
 uint64_t RTWUSBController::nowMS() {
     uint64_t absolute=0,nanoseconds=0;clock_get_uptime(&absolute);
@@ -1961,9 +2001,11 @@ bool RTWUSBController::start(IOService*provider) {
         testNoAap_=PE_parse_boot_argn("rtwaap",&v,sizeof(v))&&v==0;
         v=1;
         testNoRxFilter_=PE_parse_boot_argn("rtwrxfilter",&v,sizeof(v))&&v==0;
-        char sw[96];
-        snprintf(sw,sizeof(sw),"aap %s, rxfilter %s",testNoAap_?"off (rtwaap=0)":"on",
-                 testNoRxFilter_?"off (rtwrxfilter=0)":"on");
+        v=1;
+        testNoP1Bcn_=PE_parse_boot_argn("rtwp1bcn",&v,sizeof(v))&&v==0;
+        char sw[160];
+        snprintf(sw,sizeof(sw),"aap %s, rxfilter %s, port1 function %s",testNoAap_?"off (rtwaap=0)":"on",
+                 testNoRxFilter_?"off (rtwrxfilter=0)":"on",testNoP1Bcn_?"off (rtwp1bcn=0)":"on");
         setProperty("RTWTestSwitches",sw);
     }
     usb_=OSDynamicCast(IOUSBHostInterface,provider);
@@ -2342,6 +2384,16 @@ int RTWUSBController::apply88AwdlPort(bool on) {
     if ((e = r88Read(this, 0x102, 1, &msr))) return e;
     msr = (msr & ~0x0cu) | (on ? (0x01u << 2) : 0u);   /* 1 = ad-hoc, 0 = no link */
     if ((e = r88Write(this, 0x102, 1, msr))) return e;
+    /* Port 1 function (REG_BCN_CTRL_CLINT0 0x551 bit 3, EN_BCN_FUNCTION), as
+     * rtw88 sets it on every port it uses. Port 0 had it (0x0c), port 1 not
+     * (0x10), and the iPhone resent 85% of its unicast AWDL frames to awdl0:
+     * the chip answers only for an active port. Test: rtwp1bcn=0. */
+    {
+        uint32_t c1 = 0;
+        if ((e = r88Read(this, 0x551, 1, &c1))) return e;
+        const uint32_t w1 = (on && !testNoP1Bcn_) ? (c1 | 0x08u) : (c1 & ~0x08u);
+        if (w1 != c1 && (e = r88Write(this, 0x551, 1, w1))) return e;
+    }
     return awdl88Rcr();
 }
 
@@ -3034,6 +3086,38 @@ void RTWUSBController::publishAwdlRxDiag() {
              awdlRxFrames_, (int)awdlRxRssi_, (unsigned)awdlRxCh_, radioAwdlHook_ ? 1u : 0u,
              radioAwdlPort_ ? 1u : 0u, rcr, msr, mgmt, data, b0, b5, e ? " (read failed)" : "");
     setProperty("RTWAwdlRxDiag", text);
+    {
+        const auto&d=awdlRs_;char rs[360];
+        snprintf(rs,sizeof(rs),
+                 "unicast %llu (agg %llu) retry-flagged %llu | resent after received %llu (agg %llu) "
+                 "ackpolicy normal %llu noack %llu psmp %llu block %llu | resends near chan switch "
+                 "<5ms %llu <20ms %llu, near own tx <1ms %llu <5ms %llu, offch %llu | all frames: "
+                 "chan<5ms %llu tx<1ms %llu",
+                 d.uni,d.uniAgg,d.retry,d.resend,d.resendAgg,d.pol[0],d.pol[1],d.pol[2],d.pol[3],
+                 d.chanLt5,d.chanLt20,d.txLt1,d.txLt5,d.offch,d.allChanLt5,d.allTxLt1);
+        setProperty("RTWAwdlResendDiag",rs);
+        snprintf(rs,sizeof(rs),
+                 "resent by rate cck %llu ofdm6-9 %llu ofdm12-24 %llu ofdm36+ %llu ht %llu vht %llu, bw20/40/80 %llu/%llu/%llu | "
+                 "all by rate cck %llu ofdm6-9 %llu ofdm12-24 %llu ofdm36+ %llu ht %llu vht %llu, bw20/40/80 %llu/%llu/%llu",
+                 d.rsRate[0],d.rsRate[1],d.rsRate[2],d.rsRate[3],d.rsRate[4],d.rsRate[5],d.rsBw[0],d.rsBw[1],d.rsBw[2],
+                 d.allRate[0],d.allRate[1],d.allRate[2],d.allRate[3],d.allRate[4],d.allRate[5],d.allBw[0],d.allBw[1],d.allBw[2]);
+        setProperty("RTWAwdlResendRates",rs);
+        /* Port 1 as the chip holds it now: address match only (no MAC published). */
+        uint32_t m[6]={},rrsr=0,bcn0=0,bcn1=0,txp=0,msr1=0,tcr=0;int pe=0;
+        for(unsigned i=0;i<6&&!pe;i++)pe=r88Read(this,(uint16_t)(0x700+i),1,&m[i]);
+        if(!pe)pe=r88Read(this,0x440,4,&rrsr);
+        if(!pe)pe=r88Read(this,0x550,1,&bcn0);
+        if(!pe)pe=r88Read(this,0x551,1,&bcn1);
+        if(!pe)pe=r88Read(this,0x522,1,&txp);
+        if(!pe)pe=r88Read(this,0x102,1,&msr1);
+        if(!pe)pe=r88Read(this,0x604,4,&tcr);
+        unsigned diff=0;for(unsigned i=0;i<6;i++)if((uint8_t)m[i]!=radioAwdlPortMac_[i])++diff;
+        snprintf(rs,sizeof(rs),
+                 "macid1 %s (%u bytes differ) | rrsr 0x%05x | bcn_ctrl 0x%02x clint0 0x%02x | txpause 0x%02x | msr 0x%02x | tcr 0x%08x | port %u ch %u%s",
+                 diff?"DIFFERS from awdl0":"matches awdl0",diff,rrsr&0xfffff,bcn0,bcn1,txp,msr1,tcr,
+                 radioAwdlPort_?1u:0u,(unsigned)r88Channel_,pe?" (read failed)":"");
+        setProperty("RTWAwdlPortDiag",rs);
+    }
     /* Wi-Fi/BT coexistence as the driver sees it: AirDrop discovery is BLE on
      * the same antenna, and a coex that believes BT is off keeps the antenna
      * for Wi-Fi (reported: AirDrop peers never woke, thin BLE scan). */

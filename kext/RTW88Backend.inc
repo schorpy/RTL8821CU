@@ -288,6 +288,7 @@ void RTWUSBController::report88RadioFault(const char*what,int error,uint8_t ch){
  IOLog("TahoeRealtekWiFi: radio %s\n",text);
 }
 int RTWUSBController::set88Operating(const rtw88_station_operating&op,bool calibrate){
+ lastChanUs_=nowUS88();
  int e=rtw88_station_operating_validate(&op);if(e)return e;
  if(!permits88Channel(op.primary)||!r88PHY_.tables_loaded)return ENOTSUP;
  if(op.width_mhz>20)for(int secondary=op.center-(op.width_mhz==80?6:2);secondary<=op.center+(op.width_mhz==80?6:2);secondary+=4)if(!permits88Channel((uint8_t)secondary))return ENOTSUP;

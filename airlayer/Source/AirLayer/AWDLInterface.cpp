@@ -1265,6 +1265,8 @@ static const uint8_t kAwdlRateMbps[7] = { 6, 12, 24, 36, 48, 54, 65 };
  * ahead of a gap until the gap is filled, slides past it, or waits too long.
  */
 #define AWDL_BA_HOLD_US       100000  /* a gap older than this is skipped (Linux: HZ/10) */
+#define AWDL_BA_RESEND_US     1000000 /* a resent ADDBA comes within this */
+#define AWDL_BA_IDLE_US       1000000 /* an old frame after this much silence restarts the window */
 #define AWDL_BA_OUT           66
 #define AWDL_BA_DELBA_RUN     4       /* DELBAs in AWDL_BA_DELBA_US turn the answer to 37 */
 #define AWDL_BA_DELBA_US      10000000
@@ -1453,11 +1455,17 @@ void RTLAwdInterface::handleBlockAck(mbuf_t m)
 			}
 			/* The same request again (our answer was lost or late): the
 			 * session and its window stay, or frames it holds would go up
-			 * ahead of the one the peer is about to resend. Only a starting
-			 * sequence outside the window starts it over. */
+			 * ahead of the one the peer is about to resend. A resent request
+			 * carries the same dialog token and starting sequence and comes
+			 * within a second. Anything else is a new session: an iPhone
+			 * may start one over at sequence 0, and keeping the old window
+			 * (start 7) dropped its first frames 0-6 as old (22 of them in
+			 * five AirDrop attempts, 2026-12-22). */
 			uint16_t ssn = (uint16_t)(ssc >> 4);
-			bool keep = s && s->on &&
-			            (((ssn - s->ws) & 0xFFF) < s->win || ((s->ws - ssn) & 0xFFF) < s->win);
+			bool keep = s && s->on && s->token == b[2] && s->ssn == ssn &&
+			            now - s->startUs < AWDL_BA_RESEND_US;
+			if (s && s->on && !keep)
+				_baRestart++;
 			if (!s)
 				s = idle ? idle : oldest;
 			if (!keep) {
@@ -1469,6 +1477,8 @@ void RTLAwdInterface::handleBlockAck(mbuf_t m)
 				s->oldRun = 0;
 				s->on = true;
 				s->startUs = now;
+				s->ssn = ssn;
+				s->token = b[2];
 			} else {
 				/* The answer must not offer more than this request asks:
 				 * the window follows it. Frames held past a smaller one are
@@ -1591,8 +1601,20 @@ void RTLAwdInterface::rxReorder(mbuf_t m)
 			s = &_ba[i];
 	if (s) {
 		direct = false;
+		uint64_t prevUs = s->lastUs;
 		s->lastUs = now;
 		uint16_t d = (uint16_t)((seq - s->ws) & 0xFFF);
+		/* Behind the window but sent for the first time (no retry bit), or
+		 * after the session sat idle: the peer started its numbering over
+		 * without a new ADDBA. A real late retry always has the retry bit
+		 * and comes within the hold time. Start the window here. */
+		if (d >= 2048 && (!(f[1] & 0x08) || now - prevUs > AWDL_BA_IDLE_US)) {
+			_baResync++;
+			n = baRelease(s, out, AWDL_BA_OUT - 2, true);
+			s->ws = seq;
+			s->oldRun = 0;
+			d = 0;
+		}
 		if (d >= 2048) {
 			_baOld++;
 			if (f[1] & 0x08)
@@ -3240,9 +3262,9 @@ void RTLAwdInterface::publishStatus(uint32_t peers, uint8_t ch, bool tick)
 			char d2[400];
 			int o = snprintf(d2, sizeof(d2),
 			    "drop len %llu alloc %llu copy %llu qfull %llu inject %llu pkt %llu enq %llu | "
-			    "old %llu retry %llu | dup %llu retry %llu | last old seq/ws:",
+			    "old %llu retry %llu | dup %llu retry %llu | restart %llu resync %llu | last old seq/ws:",
 			    _rxDropAt[0], _rxDropAt[1], _rxDropAt[2], _rxDropAt[3], _rxDropAt[4], _rxDropAt[5],
-			    _rxDropAt[6], _baOld, _baOldRetry, _baDup, _baDupRetry);
+			    _rxDropAt[6], _baOld, _baOldRetry, _baDup, _baDupRetry, _baRestart, _baResync);
 			uint32_t cnt = _oldRingN < 8 ? _oldRingN : 8;
 			for (uint32_t i = 0; i < cnt && o > 0 && o < (int)sizeof(d2) - 24; i++) {
 				uint32_t k = (_oldRingN - cnt + i) & 7;
